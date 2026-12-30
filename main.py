@@ -6,9 +6,11 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 from config import load_config
 from database import Database
-from handlers import user, payments, admin
-from services.fulfillment import fulfill_order
-from services.ton_watcher import ton_watcher_loop
+import handlers_user as user
+import handlers_payments as payments
+import handlers_admin as admin
+from services_fulfillment import fulfill_order
+from services_ton_watcher import ton_watcher_loop
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)

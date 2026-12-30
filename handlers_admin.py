@@ -1,0 +1,499 @@
+from aiogram import Router, F, Bot
+from aiogram.fsm.context import FSMContext
+from aiogram.types import Message, CallbackQuery
+
+from config import Config
+from database import Database
+from keyboards import (
+    admin_home_kb,
+    admin_admins_kb,
+    admin_promos_kb,
+    admin_products_kb,
+    admin_product_detail_kb,
+    admin_pick_category_kb,
+)
+from states import AdminStates
+
+router = Router()
+
+
+async def ensure_admin(user_id: int, db: Database) -> bool:
+    return await db.is_admin(user_id)
+
+
+@router.callback_query(F.data == "admin:home")
+async def cb_admin_home(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.clear()
+    await call.message.edit_text(
+        "⚙️ <b>Админ-панель</b>\nВыбери нужный раздел:",
+        reply_markup=admin_home_kb(),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+# ---------- СТАТИСТИКА ----------
+@router.callback_query(F.data == "admin:stats")
+async def cb_admin_stats(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    s = await db.get_stats()
+    text = (
+        "📊 <b>Статистика бота</b>\n\n"
+        f"👥 Пользователей всего: <b>{s['users_total']}</b> (сегодня: +{s['users_today']})\n"
+        f"🧾 Заказов всего: <b>{s['orders_total']}</b>\n"
+        f"✅ Оплаченных: <b>{s['orders_paid']}</b>\n\n"
+        "<b>Выручка (оплаченные заказы):</b>\n"
+        f"• UAH (карта / баланс): <b>{s['rev_uah']:.2f} грн</b>\n"
+        f"• Telegram Stars: <b>{s['rev_stars']} ⭐</b>\n"
+        f"• TON: <b>{s['rev_ton']:.4f} TON</b>\n\n"
+        f"🔑 Кодов в наличии: <b>{s['codes_stock']}</b> | Продано: <b>{s['codes_sold']}</b>\n"
+        f"🎁 Активных промокодов: <b>{s['promos_active']}</b>"
+    )
+    await call.message.edit_text(text, reply_markup=admin_home_kb(), parse_mode="HTML")
+    await call.answer()
+
+
+# ---------- ИСТОРИЯ ЗАКАЗОВ ----------
+@router.callback_query(F.data == "admin:orders")
+async def cb_admin_orders(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    orders = await db.get_recent_orders(limit=15)
+    if not orders:
+        await call.message.edit_text("Заказов пока нет.", reply_markup=admin_home_kb())
+        await call.answer()
+        return
+
+    lines = ["🧾 <b>Последние 15 заказов:</b>\n"]
+    for o in orders:
+        uname = f"@{o['username']}" if o.get("username") else f"ID {o['user_id']}"
+        lines.append(
+            f"• <code>{o['order_code']}</code> | {o['status']}\n"
+            f"  {o['product_name']} — <b>{o['amount']} {o['currency']}</b> ({o['payment_method']})\n"
+            f"  Покупатель: {uname} | {o['created_at']}"
+        )
+    await call.message.edit_text("\n".join(lines), reply_markup=admin_home_kb(), parse_mode="HTML")
+    await call.answer()
+
+
+# ---------- АДМИНЫ ----------
+@router.callback_query(F.data == "admin:admins")
+async def cb_admin_admins(call: CallbackQuery, db: Database, config: Config):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    admins = await db.list_admins()
+    lines = ["👑 <b>Список админов:</b>\n"]
+    for a in admins:
+        tag = " (главный)" if a["user_id"] == config.super_admin_id else ""
+        uname = f"@{a['username']}" if a.get("username") else (a.get("full_name") or "без имени")
+        lines.append(f"• <code>{a['user_id']}</code> — {uname}{tag}")
+    await call.message.edit_text("\n".join(lines), reply_markup=admin_admins_kb(), parse_mode="HTML")
+    await call.answer()
+
+
+@router.callback_query(F.data == "admin:add_admin")
+async def cb_add_admin(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_add_admin_id)
+    await call.message.edit_text(
+        "Отправь Telegram <b>user_id</b> нового админа (узнать можно у @userinfobot):",
+        reply_markup=admin_admins_kb(),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_add_admin_id)
+async def msg_add_admin(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    raw = (message.text or "").strip()
+    if not raw.isdigit():
+        await message.answer("Нужен числовой ID, например: <code>123456789</code>", parse_mode="HTML")
+        return
+    new_id = int(raw)
+    await db.add_admin(new_id, message.from_user.id)
+    await state.clear()
+    await message.answer(
+        f"✅ Пользователь <code>{new_id}</code> добавлен в админы.",
+        reply_markup=admin_admins_kb(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "admin:remove_admin")
+async def cb_remove_admin(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_remove_admin_id)
+    await call.message.edit_text(
+        "Отправь Telegram <b>user_id</b> админа, которого нужно удалить:",
+        reply_markup=admin_admins_kb(),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_remove_admin_id)
+async def msg_remove_admin(message: Message, state: FSMContext, db: Database, config: Config):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    raw = (message.text or "").strip()
+    if not raw.isdigit():
+        await message.answer("Нужен числовой ID.")
+        return
+    target_id = int(raw)
+    if target_id == config.super_admin_id:
+        await state.clear()
+        await message.answer("⛔️ Главного владельца (SUPER_ADMIN_ID) удалить нельзя.", reply_markup=admin_admins_kb())
+        return
+    removed = await db.remove_admin(target_id)
+    await state.clear()
+    text = f"🗑 Админ <code>{target_id}</code> удалён." if removed else "Такой админ не найден."
+    await message.answer(text, reply_markup=admin_admins_kb(), parse_mode="HTML")
+
+
+# ---------- ПРОМОКОДЫ (НА ГРИВНЫ) ----------
+@router.callback_query(F.data == "admin:promos")
+async def cb_admin_promos(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    promos = await db.list_promocodes()
+    text = "🎁 <b>Управление промокодами</b>\nПромокод начисляет гривны на баланс пользователя."
+    await call.message.edit_text(text, reply_markup=admin_promos_kb(promos), parse_mode="HTML")
+    await call.answer()
+
+
+@router.callback_query(F.data == "admin:add_promo")
+async def cb_add_promo(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_promo_code)
+    await call.message.edit_text(
+        "Введи название промокода (например: <code>START50</code>):",
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_promo_code)
+async def msg_promo_code(message: Message, state: FSMContext):
+    code = (message.text or "").strip().upper()
+    if len(code) < 2:
+        await message.answer("Слишком короткий код. Попробуй ещё раз:")
+        return
+    await state.update_data(promo_code=code)
+    await state.set_state(AdminStates.waiting_promo_amount)
+    await message.answer("Сколько <b>гривен</b> начислять за активацию? (например: <code>50</code>)", parse_mode="HTML")
+
+
+@router.message(AdminStates.waiting_promo_amount)
+async def msg_promo_amount(message: Message, state: FSMContext):
+    raw = (message.text or "").replace(",", ".").strip()
+    try:
+        amount = float(raw)
+        if amount <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введи положительное число:")
+        return
+    await state.update_data(promo_amount=amount)
+    await state.set_state(AdminStates.waiting_promo_uses)
+    await message.answer("Сколько максимум человек могут активировать промокод? (например: <code>10</code>)", parse_mode="HTML")
+
+
+@router.message(AdminStates.waiting_promo_uses)
+async def msg_promo_uses(message: Message, state: FSMContext, db: Database):
+    raw = (message.text or "").strip()
+    if not raw.isdigit() or int(raw) < 1:
+        await message.answer("Введи целое число >= 1:")
+        return
+    data = await state.get_data()
+    code = data["promo_code"]
+    amount = float(data["promo_amount"])
+    max_uses = int(raw)
+    try:
+        await db.create_promocode(code, amount, max_uses, message.from_user.id)
+    except Exception:
+        await state.clear()
+        await message.answer("Такой промокод уже существует.", reply_markup=admin_home_kb())
+        return
+    await state.clear()
+    await message.answer(
+        f"✅ Промокод <code>{code}</code> создан!\n"
+        f"Начисление: <b>{amount:.2f} грн</b>\n"
+        f"Лимит активаций: <b>{max_uses}</b>",
+        reply_markup=admin_promos_kb(await db.list_promocodes()),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("admin:del_promo:"))
+async def cb_del_promo(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    promo_id = int(call.data.split(":")[2])
+    await db.deactivate_promocode(promo_id)
+    await call.answer("Промокод отключён")
+    await call.message.edit_reply_markup(reply_markup=admin_promos_kb(await db.list_promocodes()))
+
+
+# ---------- КАТЕГОРИИ И ТОВАРЫ ----------
+@router.callback_query(F.data == "admin:add_cat")
+async def cb_add_cat(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_category_name)
+    await call.message.edit_text("Введи название новой категории (например: <code>Steam / Игры</code>):", parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_category_name)
+async def msg_add_cat(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    name = (message.text or "").strip()
+    if not name:
+        await message.answer("Название не может быть пустым.")
+        return
+    try:
+        await db.add_category(name)
+    except Exception:
+        await state.clear()
+        await message.answer("Такая категория уже есть.", reply_markup=admin_home_kb())
+        return
+    await state.clear()
+    await message.answer(f"✅ Категория <b>{name}</b> добавлена!", reply_markup=admin_home_kb(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "admin:products")
+async def cb_admin_products(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    products = await db.list_all_products()
+    await call.message.edit_text(
+        "📦 <b>Управление товарами и кодами:</b>",
+        reply_markup=admin_products_kb(products),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data == "admin:add_product")
+async def cb_add_product(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    cats = await db.list_categories()
+    if not cats:
+        await call.answer("Сначала создай хотя бы одну категорию!", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_product_category)
+    await call.message.edit_text("Выбери категорию для нового товара:", reply_markup=admin_pick_category_kb(cats))
+    await call.answer()
+
+
+@router.callback_query(AdminStates.waiting_product_category, F.data.startswith("admin:pick_cat:"))
+async def cb_pick_cat(call: CallbackQuery, state: FSMContext):
+    cat_id = int(call.data.split(":")[2])
+    await state.update_data(cat_id=cat_id)
+    await state.set_state(AdminStates.waiting_product_name)
+    await call.message.edit_text("Введи название товара (например: <code>Steam Gift Card 5$</code>):", parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_product_name)
+async def msg_prod_name(message: Message, state: FSMContext):
+    await state.update_data(name=(message.text or "").strip())
+    await state.set_state(AdminStates.waiting_product_desc)
+    await message.answer("Введи описание товара (или <code>-</code> чтобы пропустить):", parse_mode="HTML")
+
+
+@router.message(AdminStates.waiting_product_desc)
+async def msg_prod_desc(message: Message, state: FSMContext):
+    desc = "" if (message.text or "").strip() == "-" else (message.text or "").strip()
+    await state.update_data(desc=desc)
+    await state.set_state(AdminStates.waiting_product_price_uah)
+    await message.answer("Введи цену в <b>гривнах (UAH)</b> (например: <code>250</code>):", parse_mode="HTML")
+
+
+@router.message(AdminStates.waiting_product_price_uah)
+async def msg_prod_uah(message: Message, state: FSMContext):
+    try:
+        val = float((message.text or "").replace(",", ".").strip())
+        if val <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введи число > 0:")
+        return
+    await state.update_data(price_uah=val)
+    await state.set_state(AdminStates.waiting_product_price_stars)
+    await message.answer("Введи цену в <b>Telegram Stars</b> (целое число, <code>0</code> — отключить):", parse_mode="HTML")
+
+
+@router.message(AdminStates.waiting_product_price_stars)
+async def msg_prod_stars(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if not raw.isdigit():
+        await message.answer("Введи целое число (или 0):")
+        return
+    await state.update_data(price_stars=int(raw))
+    await state.set_state(AdminStates.waiting_product_price_ton)
+    await message.answer("Введи цену в <b>TON</b> (например: <code>1.2</code>, или <code>0</code> чтобы отключить):", parse_mode="HTML")
+
+
+@router.message(AdminStates.waiting_product_price_ton)
+async def msg_prod_ton(message: Message, state: FSMContext):
+    try:
+        val = float((message.text or "").replace(",", ".").strip())
+        if val < 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введи число >= 0:")
+        return
+    await state.update_data(price_ton=val)
+    await state.set_state(AdminStates.waiting_product_sku)
+    await message.answer(
+        "Если товар берётся через <b>API поставщика</b>, введи его SKU.\n"
+        "Если будешь загружать коды вручную — отправь <code>-</code>:",
+        parse_mode="HTML",
+    )
+
+
+@router.message(AdminStates.waiting_product_sku)
+async def msg_prod_sku(message: Message, state: FSMContext, db: Database):
+    sku_raw = (message.text or "").strip()
+    sku = None if sku_raw == "-" else sku_raw
+    d = await state.get_data()
+    pid = await db.add_product(
+        category_id=d["cat_id"],
+        name=d["name"],
+        description=d["desc"],
+        price_uah=d["price_uah"],
+        price_stars=d["price_stars"],
+        price_ton=d["price_ton"],
+        supplier_sku=sku,
+    )
+    await state.clear()
+    await message.answer(
+        f"✅ Товар <b>{d['name']}</b> создан (ID: <code>{pid}</code>)!\n"
+        "Теперь можешь загрузить в него коды.",
+        reply_markup=admin_product_detail_kb(pid, 1),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("admin:prod:"))
+async def cb_admin_prod_detail(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    pid = int(call.data.split(":")[2])
+    p = await db.get_product(pid)
+    if not p:
+        await call.answer("Товар не найден", show_alert=True)
+        return
+    text = (
+        f"📦 <b>{p['name']}</b>\n"
+        f"💵 {p['price_uah']:.2f} грн | ⭐ {p['price_stars']} | 💎 {p['price_ton']} TON\n"
+        f"📊 Кодов в наличии: <b>{p['stock']}</b>\n"
+        f"🔗 SKU поставщика: <code>{p['supplier_sku'] or 'нет (локальный склад)'}</code>"
+    )
+    await call.message.edit_text(
+        text,
+        reply_markup=admin_product_detail_kb(pid, p["is_active"]),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:toggle_prod:"))
+async def cb_toggle_prod(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, _, pid_raw, flag_raw = call.data.split(":")
+    await db.toggle_product(int(pid_raw), int(flag_raw))
+    await call.answer("Статус обновлён")
+    p = await db.get_product(int(pid_raw))
+    await call.message.edit_reply_markup(reply_markup=admin_product_detail_kb(int(pid_raw), p["is_active"]))
+
+
+@router.callback_query(F.data.startswith("admin:add_codes:"))
+async def cb_add_codes(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    pid = int(call.data.split(":")[2])
+    await state.update_data(codes_product_id=pid)
+    await state.set_state(AdminStates.waiting_codes_text)
+    await call.message.edit_text(
+        "📥 Отправь коды списком — <b>каждый код с новой строки</b>:\n"
+        "<code>CODE-1111\nCODE-2222\nCODE-3333</code>",
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_codes_text)
+async def msg_add_codes(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    d = await state.get_data()
+    pid = d["codes_product_id"]
+    lines = (message.text or "").splitlines()
+    added = await db.add_codes(pid, lines)
+    await state.clear()
+    p = await db.get_product(pid)
+    await message.answer(
+        f"✅ Загружено кодов: <b>{added}</b>. Всего в наличии: <b>{p['stock']}</b>.",
+        reply_markup=admin_product_detail_kb(pid, p["is_active"]),
+        parse_mode="HTML",
+    )
+
+
+# ---------- РАССЫЛКА ----------
+@router.callback_query(F.data == "admin:broadcast")
+async def cb_broadcast(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_broadcast_text)
+    await call.message.edit_text("📢 Отправь текст сообщения для рассылки всем пользователям бота:")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_broadcast_text)
+async def msg_broadcast(message: Message, state: FSMContext, bot: Bot, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    text = message.text or ""
+    await state.clear()
+    user_ids = await db.get_all_user_ids()
+    sent, failed = 0, 0
+    for uid in user_ids:
+        try:
+            await bot.send_message(uid, text)
+            sent += 1
+        except Exception:
+            failed += 1
+    await message.answer(
+        f"📢 Рассылка завершена.\nОтправлено: <b>{sent}</b> | Не доставлено: <b>{failed}</b>",
+        reply_markup=admin_home_kb(),
+        parse_mode="HTML",
+    )
