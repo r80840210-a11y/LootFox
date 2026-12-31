@@ -26,3 +26,7 @@ class AdminStates(StatesGroup):
     waiting_broadcast_text = State()
     waiting_discount_percent = State()
     waiting_discount_title = State()
+    waiting_user_search = State()
+    waiting_user_balance_delta = State()
+    waiting_edit_product_value = State()
+    waiting_manual_order_code = State()

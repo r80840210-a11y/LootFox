@@ -35,11 +35,13 @@ def categories_kb(categories: list[dict]) -> InlineKeyboardMarkup:
 def products_kb(products: list[dict], category_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for p in products:
-        stock_label = f"{p['stock']} шт." if p.get("supplier_sku") is None else "API"
-        kb.button(
-            text=f"{p['name']} — {p['price_uah']:.0f} грн ({stock_label})",
-            callback_data=f"prod:{p['id']}",
-        )
+        is_api = bool(p.get("supplier_sku"))
+        if not is_api and int(p.get("stock") or 0) <= 0:
+            label = f"❌ {p['name']} — нет в наличии"
+        else:
+            stock_label = "API" if is_api else f"{p['stock']} шт."
+            label = f"{p['name']} — {p['price_uah']:.0f} грн ({stock_label})"
+        kb.button(text=label, callback_data=f"prod:{p['id']}")
     kb.button(text="⬅️ К категориям", callback_data="catalog")
     kb.adjust(1)
     return kb.as_markup()
@@ -120,12 +122,14 @@ def admin_home_kb(maintenance: bool = False) -> InlineKeyboardMarkup:
     kb.button(text="🗑 Удалить категорию", callback_data="admin:del_cats")
     kb.button(text="🎁 Промокоды", callback_data="admin:promos")
     kb.button(text="👑 Админы", callback_data="admin:admins")
+    kb.button(text="👥 Пользователи", callback_data="admin:users")
+    kb.button(text="⏳ Без кода (выдать)", callback_data="admin:pending_delivery")
     kb.button(text="🏷 Скидки и акции", callback_data="admin:discounts")
     kb.button(text="📢 Рассылка", callback_data="admin:broadcast")
     maint_text = "🔴 Тех. работы: ВКЛ" if maintenance else "🟢 Тех. работы: ВЫКЛ"
     kb.button(text=maint_text, callback_data="admin:toggle_maintenance")
     kb.button(text="⬅️ В меню пользователя", callback_data="menu")
-    kb.adjust(2, 2, 2, 2, 2, 1)
+    kb.adjust(2, 2, 2, 2, 2, 2, 1)
     return kb.as_markup()
 
 
@@ -169,6 +173,7 @@ def admin_products_kb(products: list[dict]) -> InlineKeyboardMarkup:
 def admin_product_detail_kb(product_id: int, is_active: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="📥 Загрузить коды (списком)", callback_data=f"admin:add_codes:{product_id}")
+    kb.button(text="✏️ Редактировать товар", callback_data=f"admin:edit_prod:{product_id}")
     if is_active:
         kb.button(text="⛔️ Скрыть товар", callback_data=f"admin:toggle_prod:{product_id}:0")
     else:
@@ -213,5 +218,44 @@ def admin_discounts_kb(enabled: bool) -> InlineKeyboardMarkup:
     else:
         kb.button(text="✅ Включить скидку", callback_data="admin:toggle_discount:1")
     kb.button(text="⬅️ Назад", callback_data="admin:home")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def admin_user_detail_kb(user_id: int, is_banned: bool) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="₴ Изменить UAH", callback_data=f"admin:ubal:{user_id}:uah")
+    kb.button(text="⭐ Изменить Stars", callback_data=f"admin:ubal:{user_id}:stars")
+    kb.button(text="💎 Изменить TON", callback_data=f"admin:ubal:{user_id}:ton")
+    if is_banned:
+        kb.button(text="✅ Разбанить", callback_data=f"admin:uban:{user_id}:0")
+    else:
+        kb.button(text="🚫 Забанить", callback_data=f"admin:uban:{user_id}:1")
+    kb.button(text="🔍 Найти другого", callback_data="admin:users")
+    kb.button(text="⬅️ В админку", callback_data="admin:home")
+    kb.adjust(1, 2, 1, 2)
+    return kb.as_markup()
+
+
+def admin_edit_product_kb(product_id: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📝 Название", callback_data=f"admin:epf:{product_id}:name")
+    kb.button(text="📄 Описание", callback_data=f"admin:epf:{product_id}:description")
+    kb.button(text="₴ Цена UAH", callback_data=f"admin:epf:{product_id}:price_uah")
+    kb.button(text="⭐ Цена Stars", callback_data=f"admin:epf:{product_id}:price_stars")
+    kb.button(text="💎 Цена TON", callback_data=f"admin:epf:{product_id}:price_ton")
+    kb.button(text="⬅️ Назад к товару", callback_data=f"admin:prod:{product_id}")
+    kb.adjust(2, 2, 1, 1)
+    return kb.as_markup()
+
+
+def admin_pending_orders_kb(orders: list[dict]) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for o in orders[:15]:
+        kb.button(
+            text=f"⏳ {o['order_code']} — {o['product_name']}",
+            callback_data=f"admin:manual_order:{o['id']}",
+        )
+    kb.button(text="⬅️ В админку", callback_data="admin:home")
     kb.adjust(1)
     return kb.as_markup()

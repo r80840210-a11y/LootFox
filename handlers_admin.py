@@ -14,6 +14,9 @@ from keyboards import (
     admin_delete_categories_kb,
     admin_confirm_delete_kb,
     admin_discounts_kb,
+    admin_user_detail_kb,
+    admin_edit_product_kb,
+    admin_pending_orders_kb,
 )
 from media_utils import edit_banner
 from states import AdminStates
@@ -701,6 +704,321 @@ async def msg_discount_title(message: Message, state: FSMContext, db: Database):
     await message.answer(
         "✅ <b>Акция сохранена и включена!</b>\n\n" + _discount_admin_text(disc),
         reply_markup=admin_discounts_kb(disc["enabled"]),
+        parse_mode="HTML",
+    )
+
+
+# ---------- ПОЛЬЗОВАТЕЛИ (ПОИСК / БАЛАНС / БАН) ----------
+async def _user_card_text(db: Database, user: dict) -> str:
+    orders = await db.get_user_orders(user["user_id"], limit=500)
+    paid_count = sum(1 for o in orders if o["status"] in ("paid", "delivered"))
+    uname = f"@{user['username']}" if user.get("username") else "нет"
+    status = "🚫 <b>Забанен</b>" if user.get("is_banned") else "✅ <b>Активен</b>"
+    return (
+        f"👤 <b>Пользователь</b>\n\n"
+        f"• Имя: <b>{user.get('full_name') or '—'}</b>\n"
+        f"• Username: {uname}\n"
+        f"• ID: <code>{user['user_id']}</code>\n"
+        f"• Статус: {status}\n"
+        f"• Оплаченных заказов: <b>{paid_count}</b>\n\n"
+        f"💳 <b>Баланс:</b>\n"
+        f"• UAH: <b>{float(user.get('balance_uah') or 0):.2f} грн</b>\n"
+        f"• Stars: <b>{int(user.get('balance_stars') or 0)} ⭐</b>\n"
+        f"• TON: <b>{float(user.get('balance_ton') or 0):.4f} TON</b>"
+    )
+
+
+@router.callback_query(F.data == "admin:users")
+async def cb_admin_users(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_user_search)
+    await edit_banner(
+        call,
+        "👥 <b>Поиск пользователя</b>\n\n"
+        "Отправь <b>Telegram ID</b> или <b>@username</b> пользователя:",
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_user_search)
+async def msg_admin_user_search(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    user = await db.find_user(message.text or "")
+    if not user:
+        await message.answer(
+            "Пользователь не найден (он должен хотя бы раз нажать /start). Попробуй ещё раз:",
+            reply_markup=admin_home_kb(await db.is_maintenance()),
+        )
+        await state.clear()
+        return
+    await state.clear()
+    await message.answer(
+        await _user_card_text(db, user),
+        reply_markup=admin_user_detail_kb(user["user_id"], bool(user.get("is_banned"))),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("admin:uban:"))
+async def cb_admin_user_ban(call: CallbackQuery, db: Database, config: Config):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, _, uid_raw, flag_raw = call.data.split(":")
+    uid = int(uid_raw)
+    banned = flag_raw == "1"
+    if banned and (uid == config.super_admin_id or await db.is_admin(uid)):
+        await call.answer("Админа забанить нельзя!", show_alert=True)
+        return
+    await db.set_user_banned(uid, banned)
+    user = await db.get_user(uid)
+    await call.answer("🚫 Пользователь забанен" if banned else "✅ Пользователь разбанен", show_alert=True)
+    await edit_banner(
+        call,
+        await _user_card_text(db, user),
+        reply_markup=admin_user_detail_kb(uid, bool(user.get("is_banned"))),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("admin:ubal:"))
+async def cb_admin_user_bal_ask(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, _, uid_raw, cur = call.data.split(":")
+    uid = int(uid_raw)
+    labels = {"uah": "UAH (грн)", "stars": "Telegram Stars (⭐)", "ton": "TON"}
+    await state.update_data(target_user_id=uid, target_currency=cur)
+    await state.set_state(AdminStates.waiting_user_balance_delta)
+    await edit_banner(
+        call,
+        f"💳 Введи сумму для изменения баланса <b>{labels[cur]}</b> пользователю <code>{uid}</code>.\n\n"
+        "Положительное число — начислить (например: <code>100</code>)\n"
+        "С минусом — списать (например: <code>-50</code>):",
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_user_balance_delta)
+async def msg_admin_user_bal_apply(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    d = await state.get_data()
+    uid = int(d["target_user_id"])
+    cur = d["target_currency"]
+    raw = (message.text or "").replace(",", ".").strip()
+    try:
+        val = float(raw)
+        if val == 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введи ненулевое число, например <code>100</code> или <code>-50</code>.", parse_mode="HTML")
+        return
+
+    if cur == "uah":
+        if val > 0:
+            await db.add_balance(uid, val)
+        else:
+            await db.deduct_balance(uid, abs(val))
+    elif cur == "stars":
+        s_val = int(round(val))
+        if s_val > 0:
+            await db.add_balance_stars(uid, s_val)
+        elif s_val < 0:
+            await db.deduct_balance_stars(uid, abs(s_val))
+    elif cur == "ton":
+        if val > 0:
+            await db.add_balance_ton(uid, val)
+        else:
+            await db.deduct_balance_ton(uid, abs(val))
+
+    await state.clear()
+    user = await db.get_user(uid)
+    await message.answer(
+        "✅ Баланс обновлён!\n\n" + await _user_card_text(db, user),
+        reply_markup=admin_user_detail_kb(uid, bool(user.get("is_banned"))),
+        parse_mode="HTML",
+    )
+
+
+# ---------- РЕДАКТИРОВАНИЕ ТОВАРА ----------
+@router.callback_query(F.data.startswith("admin:edit_prod:"))
+async def cb_admin_edit_prod(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    pid = int(call.data.split(":")[2])
+    p = await db.get_product(pid)
+    if not p:
+        await call.answer("Товар не найден", show_alert=True)
+        return
+    await edit_banner(
+        call,
+        f"✏️ <b>Редактирование товара:</b> {p['name']}\n\nВыбери, что изменить:",
+        reply_markup=admin_edit_product_kb(pid),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:epf:"))
+async def cb_admin_epf(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    _, _, pid_raw, field = call.data.split(":")
+    pid = int(pid_raw)
+    prompts = {
+        "name": "Введи новое <b>название</b> товара:",
+        "description": "Введи новое <b>описание</b> товара (или <code>-</code> чтобы очистить):",
+        "price_uah": "Введи новую цену в <b>UAH</b> (например: <code>299</code>):",
+        "price_stars": "Введи новую цену в <b>Telegram Stars</b> (целое число, <code>0</code> — отключить):",
+        "price_ton": "Введи новую цену в <b>TON</b> (например: <code>1.5</code>, <code>0</code> — отключить):",
+    }
+    await state.update_data(edit_pid=pid, edit_field=field)
+    await state.set_state(AdminStates.waiting_edit_product_value)
+    await edit_banner(call, prompts[field], parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_edit_product_value)
+async def msg_admin_epf_value(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    d = await state.get_data()
+    pid = int(d["edit_pid"])
+    field = d["edit_field"]
+    raw = (message.text or "").strip()
+
+    if field == "name":
+        if not raw:
+            await message.answer("Название не может быть пустым:")
+            return
+        val = raw
+    elif field == "description":
+        val = "" if raw == "-" else raw
+    elif field == "price_uah":
+        try:
+            val = round(float(raw.replace(",", ".")), 2)
+            if val <= 0:
+                raise ValueError
+        except ValueError:
+            await message.answer("Введи число > 0:")
+            return
+    elif field == "price_stars":
+        if not raw.isdigit():
+            await message.answer("Введи целое число >= 0:")
+            return
+        val = int(raw)
+    elif field == "price_ton":
+        try:
+            val = round(float(raw.replace(",", ".")), 4)
+            if val < 0:
+                raise ValueError
+        except ValueError:
+            await message.answer("Введи число >= 0:")
+            return
+    else:
+        await state.clear()
+        return
+
+    await db.update_product_field(pid, field, val)
+    await state.clear()
+    p = await db.get_product(pid)
+    await message.answer(
+        f"✅ Товар обновлён!\n\n"
+        f"📦 <b>{p['name']}</b>\n"
+        f"💵 {p['price_uah']:.2f} грн | ⭐ {p['price_stars']} | 💎 {p['price_ton']} TON\n"
+        f"📊 Кодов в наличии: <b>{p['stock']}</b>",
+        reply_markup=admin_product_detail_kb(pid, p["is_active"]),
+        parse_mode="HTML",
+    )
+
+
+# ---------- РУЧНАЯ ВЫДАЧА ОПЛАЧЕННЫХ ЗАКАЗОВ БЕЗ КОДА ----------
+@router.callback_query(F.data == "admin:pending_delivery")
+async def cb_admin_pending_delivery(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    orders = await db.get_orders_waiting_delivery(limit=20)
+    if not orders:
+        await call.answer("✅ Все оплаченные заказы уже выданы!", show_alert=True)
+        return
+    lines = ["⏳ <b>Оплаченные заказы без кода:</b>\n"]
+    for o in orders:
+        uname = f"@{o['username']}" if o.get("username") else f"ID {o['user_id']}"
+        lines.append(f"• <code>{o['order_code']}</code> — {o['product_name']} ({uname})")
+    lines.append("\nНажми на заказ, чтобы вручную отправить код покупателю:")
+    await edit_banner(
+        call,
+        "\n".join(lines),
+        reply_markup=admin_pending_orders_kb(orders),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:manual_order:"))
+async def cb_admin_manual_order(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    oid = int(call.data.split(":")[2])
+    o = await db.get_order_by_id(oid)
+    if not o:
+        await call.answer("Заказ не найден", show_alert=True)
+        return
+    await state.update_data(manual_order_id=oid)
+    await state.set_state(AdminStates.waiting_manual_order_code)
+    await edit_banner(
+        call,
+        f"⏳ <b>Ручная выдача заказа</b> <code>{o['order_code']}</code>\n"
+        f"Товар: <b>{o['product_name']}</b>\n"
+        f"Покупатель: <code>{o['user_id']}</code>\n\n"
+        "Отправь код/данные одним сообщением — бот сразу перешлёт их покупателю и закроет заказ:",
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_manual_order_code)
+async def msg_admin_manual_order_code(message: Message, state: FSMContext, bot: Bot, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    code = (message.text or "").strip()
+    if not code:
+        await message.answer("Код не может быть пустым. Отправь код:")
+        return
+    d = await state.get_data()
+    oid = int(d["manual_order_id"])
+    o = await db.get_order_by_id(oid)
+    await state.clear()
+    if not o:
+        await message.answer("Заказ не найден.", reply_markup=admin_home_kb(await db.is_maintenance()))
+        return
+    await db.mark_order_delivered(oid, code)
+    try:
+        await bot.send_message(
+            o["user_id"],
+            f"✅ <b>Твой заказ выдан администратором!</b>\n\n"
+            f"📦 {o['product_name']}\n"
+            f"🧾 Заказ: <code>{o['order_code']}</code>\n\n"
+            f"🔑 Код / данные:\n<code>{code}</code>",
+            parse_mode="HTML",
+        )
+        sent_note = "Покупатель получил сообщение."
+    except Exception:
+        sent_note = "Не удалось отправить сообщение покупателю (возможно, он заблокировал бота), но в истории заказов код сохранён."
+    await message.answer(
+        f"✅ Заказ <code>{o['order_code']}</code> закрыт! {sent_note}",
+        reply_markup=admin_home_kb(await db.is_maintenance()),
         parse_mode="HTML",
     )
 

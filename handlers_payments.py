@@ -28,6 +28,9 @@ def make_order_code() -> str:
 @router.callback_query(F.data == "topup_balance")
 async def cb_topup_balance(call: CallbackQuery, state: FSMContext, db: Database, config: Config):
     await state.clear()
+    if not await db.is_admin(call.from_user.id) and await db.is_banned(call.from_user.id):
+        await call.answer("🚫 Ваш аккаунт заблокирован.", show_alert=True)
+        return
     if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
         await call.answer(
             "🛠 В боте идут тех. работы — добавляем обновление. Пополнение временно недоступно.",
@@ -147,7 +150,7 @@ async def msg_topup_ton(message: Message, state: FSMContext, db: Database, confi
         return
     await state.clear()
     order_code = make_order_code()
-    await db.create_order(
+    order_id = await db.create_order(
         order_code=order_code,
         user_id=message.from_user.id,
         order_type="topup",
@@ -158,6 +161,12 @@ async def msg_topup_ton(message: Message, state: FSMContext, db: Database, confi
         currency="TON",
         memo=order_code,
     )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="❌ Отменить пополнение", callback_data=f"cancel_order:{order_id}")],
+            [InlineKeyboardButton(text="⬅️ В меню", callback_data="menu")],
+        ]
+    )
     await send_banner(
         message,
         f"💎 <b>Пополнение баланса в TON</b>\n\n"
@@ -166,7 +175,7 @@ async def msg_topup_ton(message: Message, state: FSMContext, db: Database, confi
         f"👛 Кошелёк:\n<code>{config.ton_wallet}</code>\n"
         f"📝 Обязательный комментарий (memo):\n<code>{order_code}</code>\n\n"
         "⚠️ <b>Обязательно укажи комментарий</b> — как только перевод придёт, баланс пополнится автоматически (15–40 сек).",
-        reply_markup=back_to_menu_kb(),
+        reply_markup=kb,
         parse_mode="HTML",
     )
 
@@ -215,6 +224,7 @@ async def msg_topup_amount(message: Message, state: FSMContext, db: Database, co
         inline_keyboard=[
             [InlineKeyboardButton(text="💳 Оплатить (Карта / Apple Pay / Google Pay)", url=inv["pageUrl"])],
             [InlineKeyboardButton(text="🔄 Проверить оплату", callback_data=f"check_mono:{order_id}")],
+            [InlineKeyboardButton(text="❌ Отменить покупку", callback_data=f"cancel_order:{order_id}")],
             [InlineKeyboardButton(text="⬅️ В меню", callback_data="menu")],
         ]
     )
@@ -230,6 +240,9 @@ async def msg_topup_amount(message: Message, state: FSMContext, db: Database, co
 
 @router.callback_query(F.data.startswith("buy:"))
 async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Config):
+    if not await db.is_admin(call.from_user.id) and await db.is_banned(call.from_user.id):
+        await call.answer("🚫 Ваш аккаунт заблокирован.", show_alert=True)
+        return
     if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
         await call.answer(
             "🛠 В боте идут тех. работы — добавляем обновление. Покупки временно недоступны, попробуй позже!",
@@ -245,7 +258,7 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
 
     is_api_item = bool(product.get("supplier_sku") and config.supplier_mode == "api")
     if not is_api_item and product["stock"] <= 0:
-        await call.answer("Товар временно закончился", show_alert=True)
+        await call.answer("😔 Пока нет в наличии. Зайди чуть позже!", show_alert=True)
         return
 
     disc = await db.get_discount()
@@ -356,6 +369,7 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
             inline_keyboard=[
                 [InlineKeyboardButton(text="💳 Оплатить (Карта / Apple Pay / Google Pay)", url=inv["pageUrl"])],
                 [InlineKeyboardButton(text="🔄 Проверить оплату", callback_data=f"check_mono:{order_id}")],
+                [InlineKeyboardButton(text="❌ Отменить покупку", callback_data=f"cancel_order:{order_id}")],
                 [InlineKeyboardButton(text="⬅️ В меню", callback_data="menu")],
             ]
         )
@@ -404,7 +418,7 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
             await call.answer("Оплата TON для этого товара недоступна.", show_alert=True)
             return
         memo = order_code
-        await db.create_order(
+        order_id = await db.create_order(
             order_code=order_code,
             user_id=call.from_user.id,
             order_type="product",
@@ -415,7 +429,14 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
             currency="TON",
             memo=memo,
         )
-        await edit_banner(call, 
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="❌ Отменить покупку", callback_data=f"cancel_order:{order_id}")],
+                [InlineKeyboardButton(text="⬅️ В меню", callback_data="menu")],
+            ]
+        )
+        await edit_banner(
+            call,
             f"💎 <b>Оплата в TON</b>\n\n"
             f"📦 Товар: {product['name']}\n"
             f"💰 Сумма: <code>{ton_price}</code> TON\n"
@@ -423,7 +444,7 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
             f"📝 Обязательный комментарий (memo):\n<code>{memo}</code>\n\n"
             "⚠️ <b>Обязательно укажи комментарий</b>, иначе бот не сможет найти твой платёж.\n"
             "Как только перевод поступит в сеть, бот сам отправит код (обычно 15–40 сек).",
-            reply_markup=back_to_menu_kb(),
+            reply_markup=kb,
             parse_mode="HTML",
         )
         await call.answer()
@@ -438,6 +459,9 @@ async def cb_check_mono(call: CallbackQuery, bot: Bot, db: Database, config: Con
         return
     if order["status"] in ("paid", "delivered"):
         await call.answer("Заказ уже оплачен и выдан!", show_alert=True)
+        return
+    if order["status"] == "cancelled":
+        await call.answer("Этот заказ был отменён.", show_alert=True)
         return
 
     mono = MonobankClient(config.mono_token, config.webhook_base_url)
@@ -458,14 +482,51 @@ async def cb_check_mono(call: CallbackQuery, bot: Bot, db: Database, config: Con
         await call.answer("Платёж ещё не поступил. Подожди пару секунд и проверь снова.", show_alert=True)
 
 
+@router.callback_query(F.data.startswith("cancel_order:"))
+async def cb_cancel_order(call: CallbackQuery, db: Database):
+    order_id = int(call.data.split(":")[1])
+    order = await db.get_order_by_id(order_id)
+    if not order or int(order["user_id"]) != call.from_user.id:
+        await call.answer("Заказ не найден", show_alert=True)
+        return
+    if order["status"] in ("paid", "delivered"):
+        await call.answer("Этот заказ уже оплачен — отменить его нельзя.", show_alert=True)
+        return
+    if order["status"] == "cancelled":
+        await call.answer("Заказ уже отменён.", show_alert=True)
+        return
+    await db.mark_order_status(order_id, "cancelled")
+    await edit_banner(
+        call,
+        f"❌ <b>Заказ <code>{order['order_code']}</code> отменён.</b>\n\n"
+        "Товар не списывался и полностью доступен для покупки другими пользователями.",
+        reply_markup=back_to_menu_kb(),
+        parse_mode="HTML",
+    )
+    await call.answer("Покупка отменена")
+
+
 @router.pre_checkout_query()
-async def on_pre_checkout(query: PreCheckoutQuery, db: Database):
+async def on_pre_checkout(query: PreCheckoutQuery, db: Database, config: Config):
     if await db.is_maintenance() and not await db.is_admin(query.from_user.id):
         await query.answer(
             ok=False,
             error_message="🛠 В боте идут технические работы — добавляем обновление. Попробуй оплатить позже.",
         )
         return
+    payload = query.invoice_payload or ""
+    if payload.startswith("order:"):
+        order_id = int(payload.split(":")[1])
+        order = await db.get_order_by_id(order_id)
+        if order and order.get("order_type") == "product" and order.get("product_id"):
+            product = await db.get_product(int(order["product_id"]))
+            is_api = bool(product and product.get("supplier_sku") and config.supplier_mode == "api")
+            if not product or not product["is_active"] or (not is_api and int(product.get("stock") or 0) <= 0):
+                await query.answer(
+                    ok=False,
+                    error_message="😔 Пока нет в наличии — товар только что разобрали. Попробуй позже!",
+                )
+                return
     await query.answer(ok=True)
 
 

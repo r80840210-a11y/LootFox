@@ -57,6 +57,7 @@ class Database:
                         balance_uah DOUBLE PRECISION NOT NULL DEFAULT 0,
                         balance_stars INTEGER NOT NULL DEFAULT 0,
                         balance_ton DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        is_banned INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL
                     );
 
@@ -140,6 +141,7 @@ class Database:
                 # Безопасная миграция для существующих таблиц PostgreSQL
                 await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_stars INTEGER NOT NULL DEFAULT 0")
                 await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_ton DOUBLE PRECISION NOT NULL DEFAULT 0")
+                await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER NOT NULL DEFAULT 0")
                 if super_admin_id:
                     await conn.execute(
                         "INSERT INTO admins (user_id, added_by, added_at) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO NOTHING",
@@ -161,6 +163,7 @@ class Database:
                         balance_uah REAL NOT NULL DEFAULT 0,
                         balance_stars INTEGER NOT NULL DEFAULT 0,
                         balance_ton REAL NOT NULL DEFAULT 0,
+                        is_banned INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL
                     );
 
@@ -252,6 +255,8 @@ class Database:
                     await db.execute("ALTER TABLE users ADD COLUMN balance_stars INTEGER NOT NULL DEFAULT 0")
                 if "balance_ton" not in cols:
                     await db.execute("ALTER TABLE users ADD COLUMN balance_ton REAL NOT NULL DEFAULT 0")
+                if "is_banned" not in cols:
+                    await db.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0")
                 if super_admin_id:
                     await db.execute(
                         "INSERT OR IGNORE INTO admins (user_id, added_by, added_at) VALUES (?, ?, ?)",
@@ -401,6 +406,24 @@ class Database:
             )
         return rc > 0
 
+    async def find_user(self, query: str) -> Optional[dict]:
+        q = (query or "").strip().lstrip("@")
+        if not q:
+            return None
+        if q.isdigit():
+            return await self._fetchone("SELECT * FROM users WHERE user_id = ?", (int(q),))
+        return await self._fetchone(
+            "SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+            (q,),
+        )
+
+    async def set_user_banned(self, user_id: int, banned: bool) -> None:
+        await self._execute("UPDATE users SET is_banned = ? WHERE user_id = ?", (1 if banned else 0, user_id))
+
+    async def is_banned(self, user_id: int) -> bool:
+        row = await self._fetchone("SELECT is_banned FROM users WHERE user_id = ?", (user_id,))
+        return bool(row and row.get("is_banned"))
+
     async def get_all_user_ids(self) -> list[int]:
         rows = await self._fetchall("SELECT user_id FROM users")
         return [int(r["user_id"]) for r in rows]
@@ -516,6 +539,12 @@ class Database:
 
     async def delete_product(self, product_id: int) -> None:
         await self._execute("DELETE FROM products WHERE id = ?", (product_id,))
+
+    async def update_product_field(self, product_id: int, field: str, value: Any) -> None:
+        allowed = {"name", "description", "price_uah", "price_stars", "price_ton"}
+        if field not in allowed:
+            raise ValueError(f"Unsupported field: {field}")
+        await self._execute(f"UPDATE products SET {field} = ? WHERE id = ?", (value, product_id))
 
     async def add_codes(self, product_id: int, codes: list[str]) -> int:
         clean = [c.strip() for c in codes if c.strip()]
@@ -642,10 +671,30 @@ class Database:
     async def mark_order_status(self, order_id: int, status: str) -> None:
         await self._execute("UPDATE orders SET status = ? WHERE id = ?", (status, order_id))
 
-    async def get_user_orders(self, user_id: int, limit: int = 15) -> list[dict]:
+    async def get_user_orders(self, user_id: int, limit: int = 15, only_paid: bool = False) -> list[dict]:
+        if only_paid:
+            return await self._fetchall(
+                "SELECT * FROM orders WHERE user_id = ? AND status IN ('paid', 'delivered') ORDER BY id DESC LIMIT ?",
+                (user_id, limit),
+            )
         return await self._fetchall(
             "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT ?",
             (user_id, limit),
+        )
+
+    async def get_orders_waiting_delivery(self, limit: int = 20) -> list[dict]:
+        return await self._fetchall(
+            """
+            SELECT o.*, u.username, u.full_name
+            FROM orders o
+            LEFT JOIN users u ON u.user_id = o.user_id
+            WHERE o.order_type = 'product'
+              AND o.status = 'paid'
+              AND (o.delivered_code IS NULL OR o.delivered_code = '')
+            ORDER BY o.id ASC
+            LIMIT ?
+            """,
+            (limit,),
         )
 
     async def get_recent_orders(self, limit: int = 20) -> list[dict]:

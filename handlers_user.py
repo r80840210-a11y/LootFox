@@ -80,6 +80,9 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config: C
         message.from_user.full_name,
     )
     is_admin = await db.is_admin(message.from_user.id)
+    if not is_admin and await db.is_banned(message.from_user.id):
+        await message.answer("🚫 Ваш аккаунт заблокирован администратором.")
+        return
     welcome_text = await _build_start_text(db, message.from_user.id, message.from_user.first_name, is_admin)
     await send_banner(
         message,
@@ -120,6 +123,9 @@ async def cb_rules(call: CallbackQuery):
 
 @router.callback_query(F.data == "catalog")
 async def cb_catalog(call: CallbackQuery, db: Database):
+    if not await db.is_admin(call.from_user.id) and await db.is_banned(call.from_user.id):
+        await call.answer("🚫 Ваш аккаунт заблокирован.", show_alert=True)
+        return
     if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
         await edit_banner(call, 
             MAINTENANCE_MESSAGE,
@@ -157,11 +163,7 @@ async def cb_category(call: CallbackQuery, db: Database):
     category_id = int(call.data.split(":")[1])
     products = await db.list_products_by_category(category_id, only_active=True)
     if not products:
-        await edit_banner(call, 
-            "В этой категории пока нет товаров.",
-            reply_markup=categories_kb(await db.list_categories()),
-        )
-        await call.answer()
+        await call.answer("😔 Пока нет в наличии. Зайди чуть позже!", show_alert=True)
         return
     await edit_banner(call, 
         "📦 <b>Выбери товар:</b>",
@@ -187,11 +189,12 @@ async def cb_product(call: CallbackQuery, db: Database, config: Config):
         await call.answer("Товар не найден", show_alert=True)
         return
 
-    stock_text = (
-        f"{product['stock']} шт."
-        if not (product.get("supplier_sku") and config.supplier_mode == "api")
-        else "под заказ (API)"
-    )
+    is_api_item = bool(product.get("supplier_sku") and config.supplier_mode == "api")
+    if not is_api_item and int(product.get("stock") or 0) <= 0:
+        await call.answer("😔 Пока нет в наличии. Зайди чуть позже!", show_alert=True)
+        return
+
+    stock_text = f"{product['stock']} шт." if not is_api_item else "под заказ (API)" 
     disc = await db.get_discount()
     pct = disc["percent"] if disc["enabled"] else 0
     eff_product = dict(product)
@@ -265,9 +268,9 @@ async def cb_profile(call: CallbackQuery, db: Database):
 
 @router.callback_query(F.data == "my_orders")
 async def cb_my_orders(call: CallbackQuery, db: Database):
-    orders = await db.get_user_orders(call.from_user.id, limit=10)
+    orders = await db.get_user_orders(call.from_user.id, limit=10, only_paid=True)
     if not orders:
-        await edit_banner(call, "У тебя пока нет заказов.", reply_markup=profile_kb())
+        await edit_banner(call, "У тебя пока нет оплаченных покупок.", reply_markup=profile_kb())
         await call.answer()
         return
 
@@ -312,7 +315,10 @@ async def cb_set_lang(call: CallbackQuery, db: Database):
 
 
 @router.callback_query(F.data == "redeem_promo")
-async def cb_redeem_promo(call: CallbackQuery, state: FSMContext):
+async def cb_redeem_promo(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await db.is_admin(call.from_user.id) and await db.is_banned(call.from_user.id):
+        await call.answer("🚫 Ваш аккаунт заблокирован.", show_alert=True)
+        return
     await state.set_state(UserStates.waiting_promo)
     await edit_banner(call, 
         "🎁 Отправь промокод одним сообщением (например: <code>BONUS50</code>):",
