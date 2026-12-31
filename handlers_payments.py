@@ -15,6 +15,7 @@ from database import Database
 from keyboards import back_to_menu_kb
 from services_fulfillment import fulfill_order
 from services_monobank import MonobankClient
+from media_utils import send_banner, edit_banner
 from states import UserStates
 
 router = Router()
@@ -25,7 +26,13 @@ def make_order_code() -> str:
 
 
 @router.callback_query(F.data == "topup_balance")
-async def cb_topup_balance(call: CallbackQuery, state: FSMContext, config: Config):
+async def cb_topup_balance(call: CallbackQuery, state: FSMContext, db: Database, config: Config):
+    if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
+        await call.answer(
+            "🛠 В боте идут тех. работы — добавляем обновление. Пополнение временно недоступно.",
+            show_alert=True,
+        )
+        return
     if not config.mono_token:
         await call.answer(
             "Пополнение картой пока не настроено (нет MONO_TOKEN). Используй промокод или прямую оплату.",
@@ -33,7 +40,7 @@ async def cb_topup_balance(call: CallbackQuery, state: FSMContext, config: Confi
         )
         return
     await state.set_state(UserStates.waiting_topup_amount)
-    await call.message.edit_text(
+    await edit_banner(call, 
         "💳 Введи сумму пополнения в гривнах (минимум 10 грн, например: <code>200</code>):",
         reply_markup=back_to_menu_kb(),
         parse_mode="HTML",
@@ -43,6 +50,13 @@ async def cb_topup_balance(call: CallbackQuery, state: FSMContext, config: Confi
 
 @router.message(UserStates.waiting_topup_amount)
 async def msg_topup_amount(message: Message, state: FSMContext, db: Database, config: Config):
+    if await db.is_maintenance() and not await db.is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer(
+            "🛠 В боте идут тех. работы — добавляем обновление. Пополнение временно недоступно.",
+            reply_markup=back_to_menu_kb(),
+        )
+        return
     raw = (message.text or "").replace(",", ".").strip()
     try:
         amount = round(float(raw), 2)
@@ -81,7 +95,8 @@ async def msg_topup_amount(message: Message, state: FSMContext, db: Database, co
             [InlineKeyboardButton(text="⬅️ В меню", callback_data="menu")],
         ]
     )
-    await message.answer(
+    await send_banner(
+        message,
         f"🧾 Счёт <code>{order_code}</code> создан!\n"
         f"Сумма: <b>{amount:.2f} грн</b>\n\n"
         "Оплати по кнопке ниже — баланс пополнится автоматически.",
@@ -92,6 +107,12 @@ async def msg_topup_amount(message: Message, state: FSMContext, db: Database, co
 
 @router.callback_query(F.data.startswith("buy:"))
 async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Config):
+    if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
+        await call.answer(
+            "🛠 В боте идут тех. работы — добавляем обновление. Покупки временно недоступны, попробуй позже!",
+            show_alert=True,
+        )
+        return
     _, method, prod_id_raw = call.data.split(":")
     product_id = int(prod_id_raw)
     product = await db.get_product(product_id)
@@ -157,7 +178,7 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
                 [InlineKeyboardButton(text="⬅️ В меню", callback_data="menu")],
             ]
         )
-        await call.message.edit_text(
+        await edit_banner(call, 
             f"🧾 Заказ <code>{order_code}</code>\n"
             f"📦 {product['name']}\n"
             f"💵 К оплате: <b>{product['price_uah']:.2f} грн</b>\n\n"
@@ -213,7 +234,7 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
             currency="TON",
             memo=memo,
         )
-        await call.message.edit_text(
+        await edit_banner(call, 
             f"💎 <b>Оплата в TON</b>\n\n"
             f"📦 Товар: {product['name']}\n"
             f"💰 Сумма: <code>{ton_price}</code> TON\n"
@@ -257,7 +278,13 @@ async def cb_check_mono(call: CallbackQuery, bot: Bot, db: Database, config: Con
 
 
 @router.pre_checkout_query()
-async def on_pre_checkout(query: PreCheckoutQuery):
+async def on_pre_checkout(query: PreCheckoutQuery, db: Database):
+    if await db.is_maintenance() and not await db.is_admin(query.from_user.id):
+        await query.answer(
+            ok=False,
+            error_message="🛠 В боте идут технические работы — добавляем обновление. Попробуй оплатить позже.",
+        )
+        return
     await query.answer(ok=True)
 
 

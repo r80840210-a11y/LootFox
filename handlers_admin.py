@@ -12,6 +12,7 @@ from keyboards import (
     admin_product_detail_kb,
     admin_pick_category_kb,
 )
+from media_utils import edit_banner
 from states import AdminStates
 
 router = Router()
@@ -21,18 +22,44 @@ async def ensure_admin(user_id: int, db: Database) -> bool:
     return await db.is_admin(user_id)
 
 
+def _admin_home_text(maintenance: bool) -> str:
+    status = "🔴 <b>Тех. работы ВКЛ</b> (покупки остановлены)" if maintenance else "🟢 <b>Магазин работает</b>"
+    return f"⚙️ <b>Админ-панель</b>\nСтатус: {status}\n\nВыбери нужный раздел:"
+
+
 @router.callback_query(F.data == "admin:home")
 async def cb_admin_home(call: CallbackQuery, state: FSMContext, db: Database):
     if not await ensure_admin(call.from_user.id, db):
         await call.answer("Нет доступа", show_alert=True)
         return
     await state.clear()
-    await call.message.edit_text(
-        "⚙️ <b>Админ-панель</b>\nВыбери нужный раздел:",
-        reply_markup=admin_home_kb(),
+    maintenance = await db.is_maintenance()
+    await edit_banner(call, 
+        _admin_home_text(maintenance),
+        reply_markup=admin_home_kb(maintenance),
         parse_mode="HTML",
     )
     await call.answer()
+
+
+@router.callback_query(F.data == "admin:toggle_maintenance")
+async def cb_toggle_maintenance(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    new_state = not (await db.is_maintenance())
+    await db.set_maintenance(new_state)
+    alert_text = (
+        "🔴 Тех. работы ВКЛЮЧЕНЫ.\nПокупки и пополнения для пользователей приостановлены."
+        if new_state
+        else "🟢 Тех. работы ВЫКЛЮЧЕНЫ.\nБот снова открыт для покупок."
+    )
+    await edit_banner(call, 
+        _admin_home_text(new_state),
+        reply_markup=admin_home_kb(new_state),
+        parse_mode="HTML",
+    )
+    await call.answer(alert_text, show_alert=True)
 
 
 # ---------- СТАТИСТИКА ----------
@@ -54,7 +81,7 @@ async def cb_admin_stats(call: CallbackQuery, db: Database):
         f"🔑 Кодов в наличии: <b>{s['codes_stock']}</b> | Продано: <b>{s['codes_sold']}</b>\n"
         f"🎁 Активных промокодов: <b>{s['promos_active']}</b>"
     )
-    await call.message.edit_text(text, reply_markup=admin_home_kb(), parse_mode="HTML")
+    await edit_banner(call, text, reply_markup=admin_home_kb(await db.is_maintenance()), parse_mode="HTML")
     await call.answer()
 
 
@@ -66,7 +93,7 @@ async def cb_admin_orders(call: CallbackQuery, db: Database):
         return
     orders = await db.get_recent_orders(limit=15)
     if not orders:
-        await call.message.edit_text("Заказов пока нет.", reply_markup=admin_home_kb())
+        await edit_banner(call, "Заказов пока нет.", reply_markup=admin_home_kb(await db.is_maintenance()))
         await call.answer()
         return
 
@@ -78,7 +105,7 @@ async def cb_admin_orders(call: CallbackQuery, db: Database):
             f"  {o['product_name']} — <b>{o['amount']} {o['currency']}</b> ({o['payment_method']})\n"
             f"  Покупатель: {uname} | {o['created_at']}"
         )
-    await call.message.edit_text("\n".join(lines), reply_markup=admin_home_kb(), parse_mode="HTML")
+    await edit_banner(call, "\n".join(lines), reply_markup=admin_home_kb(await db.is_maintenance()), parse_mode="HTML")
     await call.answer()
 
 
@@ -94,7 +121,7 @@ async def cb_admin_admins(call: CallbackQuery, db: Database, config: Config):
         tag = " (главный)" if a["user_id"] == config.super_admin_id else ""
         uname = f"@{a['username']}" if a.get("username") else (a.get("full_name") or "без имени")
         lines.append(f"• <code>{a['user_id']}</code> — {uname}{tag}")
-    await call.message.edit_text("\n".join(lines), reply_markup=admin_admins_kb(), parse_mode="HTML")
+    await edit_banner(call, "\n".join(lines), reply_markup=admin_admins_kb(), parse_mode="HTML")
     await call.answer()
 
 
@@ -104,7 +131,7 @@ async def cb_add_admin(call: CallbackQuery, state: FSMContext, db: Database):
         await call.answer("Нет доступа", show_alert=True)
         return
     await state.set_state(AdminStates.waiting_add_admin_id)
-    await call.message.edit_text(
+    await edit_banner(call, 
         "Отправь Telegram <b>user_id</b> нового админа (узнать можно у @userinfobot):",
         reply_markup=admin_admins_kb(),
         parse_mode="HTML",
@@ -136,7 +163,7 @@ async def cb_remove_admin(call: CallbackQuery, state: FSMContext, db: Database):
         await call.answer("Нет доступа", show_alert=True)
         return
     await state.set_state(AdminStates.waiting_remove_admin_id)
-    await call.message.edit_text(
+    await edit_banner(call, 
         "Отправь Telegram <b>user_id</b> админа, которого нужно удалить:",
         reply_markup=admin_admins_kb(),
         parse_mode="HTML",
@@ -171,7 +198,7 @@ async def cb_admin_promos(call: CallbackQuery, db: Database):
         return
     promos = await db.list_promocodes()
     text = "🎁 <b>Управление промокодами</b>\nПромокод начисляет гривны на баланс пользователя."
-    await call.message.edit_text(text, reply_markup=admin_promos_kb(promos), parse_mode="HTML")
+    await edit_banner(call, text, reply_markup=admin_promos_kb(promos), parse_mode="HTML")
     await call.answer()
 
 
@@ -181,7 +208,7 @@ async def cb_add_promo(call: CallbackQuery, state: FSMContext, db: Database):
         await call.answer("Нет доступа", show_alert=True)
         return
     await state.set_state(AdminStates.waiting_promo_code)
-    await call.message.edit_text(
+    await edit_banner(call, 
         "Введи название промокода (например: <code>START50</code>):",
         parse_mode="HTML",
     )
@@ -228,7 +255,7 @@ async def msg_promo_uses(message: Message, state: FSMContext, db: Database):
         await db.create_promocode(code, amount, max_uses, message.from_user.id)
     except Exception:
         await state.clear()
-        await message.answer("Такой промокод уже существует.", reply_markup=admin_home_kb())
+        await message.answer("Такой промокод уже существует.", reply_markup=admin_home_kb(await db.is_maintenance()))
         return
     await state.clear()
     await message.answer(
@@ -258,7 +285,7 @@ async def cb_add_cat(call: CallbackQuery, state: FSMContext, db: Database):
         await call.answer("Нет доступа", show_alert=True)
         return
     await state.set_state(AdminStates.waiting_category_name)
-    await call.message.edit_text("Введи название новой категории (например: <code>Steam / Игры</code>):", parse_mode="HTML")
+    await edit_banner(call, "Введи название новой категории (например: <code>Steam / Игры</code>):", parse_mode="HTML")
     await call.answer()
 
 
@@ -274,10 +301,10 @@ async def msg_add_cat(message: Message, state: FSMContext, db: Database):
         await db.add_category(name)
     except Exception:
         await state.clear()
-        await message.answer("Такая категория уже есть.", reply_markup=admin_home_kb())
+        await message.answer("Такая категория уже есть.", reply_markup=admin_home_kb(await db.is_maintenance()))
         return
     await state.clear()
-    await message.answer(f"✅ Категория <b>{name}</b> добавлена!", reply_markup=admin_home_kb(), parse_mode="HTML")
+    await message.answer(f"✅ Категория <b>{name}</b> добавлена!", reply_markup=admin_home_kb(await db.is_maintenance()), parse_mode="HTML")
 
 
 @router.callback_query(F.data == "admin:products")
@@ -286,7 +313,7 @@ async def cb_admin_products(call: CallbackQuery, db: Database):
         await call.answer("Нет доступа", show_alert=True)
         return
     products = await db.list_all_products()
-    await call.message.edit_text(
+    await edit_banner(call, 
         "📦 <b>Управление товарами и кодами:</b>",
         reply_markup=admin_products_kb(products),
         parse_mode="HTML",
@@ -304,7 +331,7 @@ async def cb_add_product(call: CallbackQuery, state: FSMContext, db: Database):
         await call.answer("Сначала создай хотя бы одну категорию!", show_alert=True)
         return
     await state.set_state(AdminStates.waiting_product_category)
-    await call.message.edit_text("Выбери категорию для нового товара:", reply_markup=admin_pick_category_kb(cats))
+    await edit_banner(call, "Выбери категорию для нового товара:", reply_markup=admin_pick_category_kb(cats))
     await call.answer()
 
 
@@ -313,7 +340,7 @@ async def cb_pick_cat(call: CallbackQuery, state: FSMContext):
     cat_id = int(call.data.split(":")[2])
     await state.update_data(cat_id=cat_id)
     await state.set_state(AdminStates.waiting_product_name)
-    await call.message.edit_text("Введи название товара (например: <code>Steam Gift Card 5$</code>):", parse_mode="HTML")
+    await edit_banner(call, "Введи название товара (например: <code>Steam Gift Card 5$</code>):", parse_mode="HTML")
     await call.answer()
 
 
@@ -414,7 +441,7 @@ async def cb_admin_prod_detail(call: CallbackQuery, db: Database):
         f"📊 Кодов в наличии: <b>{p['stock']}</b>\n"
         f"🔗 SKU поставщика: <code>{p['supplier_sku'] or 'нет (локальный склад)'}</code>"
     )
-    await call.message.edit_text(
+    await edit_banner(call, 
         text,
         reply_markup=admin_product_detail_kb(pid, p["is_active"]),
         parse_mode="HTML",
@@ -442,7 +469,7 @@ async def cb_add_codes(call: CallbackQuery, state: FSMContext, db: Database):
     pid = int(call.data.split(":")[2])
     await state.update_data(codes_product_id=pid)
     await state.set_state(AdminStates.waiting_codes_text)
-    await call.message.edit_text(
+    await edit_banner(call, 
         "📥 Отправь коды списком — <b>каждый код с новой строки</b>:\n"
         "<code>CODE-1111\nCODE-2222\nCODE-3333</code>",
         parse_mode="HTML",
@@ -474,7 +501,7 @@ async def cb_broadcast(call: CallbackQuery, state: FSMContext, db: Database):
         await call.answer("Нет доступа", show_alert=True)
         return
     await state.set_state(AdminStates.waiting_broadcast_text)
-    await call.message.edit_text("📢 Отправь текст сообщения для рассылки всем пользователям бота:")
+    await edit_banner(call, "📢 Отправь текст сообщения для рассылки всем пользователям бота:")
     await call.answer()
 
 
@@ -494,6 +521,6 @@ async def msg_broadcast(message: Message, state: FSMContext, bot: Bot, db: Datab
             failed += 1
     await message.answer(
         f"📢 Рассылка завершена.\nОтправлено: <b>{sent}</b> | Не доставлено: <b>{failed}</b>",
-        reply_markup=admin_home_kb(),
+        reply_markup=admin_home_kb(await db.is_maintenance()),
         parse_mode="HTML",
     )

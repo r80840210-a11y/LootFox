@@ -77,7 +77,7 @@ def profile_kb() -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def admin_home_kb() -> InlineKeyboardMarkup:
+def admin_home_kb(maintenance: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="📊 Статистика бота", callback_data="admin:stats")
     kb.button(text="🧾 История заказов", callback_data="admin:orders")
@@ -86,8 +86,10 @@ def admin_home_kb() -> InlineKeyboardMarkup:
     kb.button(text="🎁 Промокоды", callback_data="admin:promos")
     kb.button(text="👑 Админы", callback_data="admin:admins")
     kb.button(text="📢 Рассылка", callback_data="admin:broadcast")
+    maint_text = "🔴 Тех. работы: ВКЛ" if maintenance else "🟢 Тех. работы: ВЫКЛ"
+    kb.button(text=maint_text, callback_data="admin:toggle_maintenance")
     kb.button(text="⬅️ В меню пользователя", callback_data="menu")
-    kb.adjust(2, 2, 2, 1, 1)
+    kb.adjust(2, 2, 2, 1, 1, 1)
     return kb.as_markup()
 
 

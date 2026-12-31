@@ -128,6 +128,11 @@ class Database:
                         used_at TEXT NOT NULL,
                         UNIQUE(promo_id, user_id)
                     );
+
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
                     """
                 )
                 if super_admin_id:
@@ -225,6 +230,11 @@ class Database:
                         used_at TEXT NOT NULL,
                         UNIQUE(promo_id, user_id),
                         FOREIGN KEY (promo_id) REFERENCES promocodes(id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
                     );
                     """
                 )
@@ -684,6 +694,26 @@ class Database:
                 )
                 await db.commit()
                 return True, f"Промокод активирован! На баланс начислено +{amount:.2f} грн.", amount
+
+    # ---------- Settings (Maintenance mode etc.) ----------
+    async def get_setting(self, key: str, default: str = "") -> str:
+        row = await self._fetchone("SELECT value FROM settings WHERE key = ?", (key,))
+        return str(row["value"]) if row else default
+
+    async def set_setting(self, key: str, value: str) -> None:
+        await self._execute(
+            """
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+
+    async def is_maintenance(self) -> bool:
+        return (await self.get_setting("maintenance_mode", "0")) == "1"
+
+    async def set_maintenance(self, enabled: bool) -> None:
+        await self.set_setting("maintenance_mode", "1" if enabled else "0")
 
     # ---------- Stats ----------
     async def get_stats(self) -> dict:
