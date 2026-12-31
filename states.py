@@ -4,6 +4,8 @@ from aiogram.fsm.state import State, StatesGroup
 class UserStates(StatesGroup):
     waiting_promo = State()
     waiting_topup_amount = State()
+    waiting_topup_stars = State()
+    waiting_topup_ton = State()
 
 
 class AdminStates(StatesGroup):

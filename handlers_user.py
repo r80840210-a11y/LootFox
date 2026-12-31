@@ -12,6 +12,7 @@ from keyboards import (
     products_kb,
     product_buy_kb,
     profile_kb,
+    language_kb,
 )
 from media_utils import send_banner, edit_banner
 from states import UserStates
@@ -182,11 +183,14 @@ async def cb_profile(call: CallbackQuery, db: Database):
     orders = await db.get_user_orders(call.from_user.id, limit=100)
     paid_count = sum(1 for o in orders if o["status"] in ("paid", "delivered"))
 
+    bal_uah = float(user.get("balance_uah") or 0)
+    bal_stars = int(user.get("balance_stars") or 0)
+    bal_ton = float(user.get("balance_ton") or 0)
     text = (
-        f"👤 <b>Твой профиль</b>\n\n"
-        f"🆔 ID: <code>{user['user_id']}</code>\n"
-        f"💰 Баланс: <b>{user['balance_uah']:.2f} грн</b>\n"
-        f"🛒 Оплаченных заказов: <b>{paid_count}</b>"
+        f"👤 <b>Личный кабинет:</b>\n\n"
+        f"🆔 <b>Ваш ID:</b> <code>{user['user_id']}</code>\n"
+        f"💳 <b>Ваш баланс:</b> <b>{bal_uah:.2f} UAH</b> / <b>{bal_stars} ⭐</b> / <b>{bal_ton:.4f} TON</b>\n"
+        f"🛒 <b>Покупок:</b> <b>{paid_count}</b>"
     )
     await edit_banner(call, text, reply_markup=profile_kb(), parse_mode="HTML")
     await call.answer()
@@ -210,6 +214,34 @@ async def cb_my_orders(call: CallbackQuery, db: Database):
             lines.append(f"  🔑 <code>{o['delivered_code']}</code>")
     await edit_banner(call, "\n".join(lines), reply_markup=profile_kb(), parse_mode="HTML")
     await call.answer()
+
+
+@router.callback_query(F.data == "change_lang")
+async def cb_change_lang(call: CallbackQuery, db: Database):
+    current = await db.get_setting(f"user_lang:{call.from_user.id}", "ru")
+    await edit_banner(
+        call,
+        "🌐 <b>Язык / Language</b>\n\nВыбери удобный язык интерфейса:",
+        reply_markup=language_kb(current),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("set_lang:"))
+async def cb_set_lang(call: CallbackQuery, db: Database):
+    code = call.data.split(":")[1]
+    if code not in ("ru", "uk", "en"):
+        code = "ru"
+    await db.set_setting(f"user_lang:{call.from_user.id}", code)
+    labels = {"ru": "Русский", "uk": "Українська", "en": "English"}
+    await call.answer(f"✅ Выбран язык: {labels[code]}", show_alert=True)
+    await edit_banner(
+        call,
+        f"🌐 <b>Язык / Language</b>\n\nСохранено: <b>{labels[code]}</b>",
+        reply_markup=language_kb(code),
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(F.data == "redeem_promo")

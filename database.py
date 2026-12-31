@@ -55,6 +55,8 @@ class Database:
                         username TEXT,
                         full_name TEXT,
                         balance_uah DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        balance_stars INTEGER NOT NULL DEFAULT 0,
+                        balance_ton DOUBLE PRECISION NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL
                     );
 
@@ -135,6 +137,9 @@ class Database:
                     );
                     """
                 )
+                # Безопасная миграция для существующих таблиц PostgreSQL
+                await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_stars INTEGER NOT NULL DEFAULT 0")
+                await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_ton DOUBLE PRECISION NOT NULL DEFAULT 0")
                 if super_admin_id:
                     await conn.execute(
                         "INSERT INTO admins (user_id, added_by, added_at) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO NOTHING",
@@ -154,6 +159,8 @@ class Database:
                         username TEXT,
                         full_name TEXT,
                         balance_uah REAL NOT NULL DEFAULT 0,
+                        balance_stars INTEGER NOT NULL DEFAULT 0,
+                        balance_ton REAL NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL
                     );
 
@@ -238,6 +245,13 @@ class Database:
                     );
                     """
                 )
+                # Безопасная миграция для существующих таблиц SQLite
+                cur = await db.execute("PRAGMA table_info(users)")
+                cols = {row[1] for row in await cur.fetchall()}
+                if "balance_stars" not in cols:
+                    await db.execute("ALTER TABLE users ADD COLUMN balance_stars INTEGER NOT NULL DEFAULT 0")
+                if "balance_ton" not in cols:
+                    await db.execute("ALTER TABLE users ADD COLUMN balance_ton REAL NOT NULL DEFAULT 0")
                 if super_admin_id:
                     await db.execute(
                         "INSERT OR IGNORE INTO admins (user_id, added_by, added_at) VALUES (?, ?, ?)",
@@ -344,6 +358,46 @@ class Database:
                 "UPDATE users SET balance_uah = ROUND(balance_uah - ?, 2) "
                 "WHERE user_id = ? AND balance_uah >= ?",
                 (float(amount_uah), user_id, float(amount_uah)),
+            )
+        return rc > 0
+
+    async def add_balance_stars(self, user_id: int, amount_stars: int) -> None:
+        await self._execute(
+            "UPDATE users SET balance_stars = balance_stars + ? WHERE user_id = ?",
+            (int(amount_stars), user_id),
+        )
+
+    async def deduct_balance_stars(self, user_id: int, amount_stars: int) -> bool:
+        rc = await self._execute(
+            "UPDATE users SET balance_stars = balance_stars - ? WHERE user_id = ? AND balance_stars >= ?",
+            (int(amount_stars), user_id, int(amount_stars)),
+        )
+        return rc > 0
+
+    async def add_balance_ton(self, user_id: int, amount_ton: float) -> None:
+        if self.use_pg:
+            await self._execute(
+                "UPDATE users SET balance_ton = ROUND((balance_ton + ?)::numeric, 6)::double precision WHERE user_id = ?",
+                (float(amount_ton), user_id),
+            )
+        else:
+            await self._execute(
+                "UPDATE users SET balance_ton = ROUND(balance_ton + ?, 6) WHERE user_id = ?",
+                (float(amount_ton), user_id),
+            )
+
+    async def deduct_balance_ton(self, user_id: int, amount_ton: float) -> bool:
+        if self.use_pg:
+            rc = await self._execute(
+                "UPDATE users SET balance_ton = ROUND((balance_ton - ?)::numeric, 6)::double precision "
+                "WHERE user_id = ? AND balance_ton >= ?",
+                (float(amount_ton), user_id, float(amount_ton)),
+            )
+        else:
+            rc = await self._execute(
+                "UPDATE users SET balance_ton = ROUND(balance_ton - ?, 6) "
+                "WHERE user_id = ? AND balance_ton >= ?",
+                (float(amount_ton), user_id, float(amount_ton)),
             )
         return rc > 0
 

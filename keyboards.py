@@ -46,7 +46,11 @@ def products_kb(products: list[dict], category_id: int) -> InlineKeyboardMarkup:
 def product_buy_kb(product: dict, has_mono: bool, has_ton: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     pid = product["id"]
-    kb.button(text=f"💰 С баланса ({product['price_uah']:.2f} грн)", callback_data=f"buy:balance:{pid}")
+    kb.button(text=f"💰 С баланса UAH ({product['price_uah']:.2f} грн)", callback_data=f"buy:balance:{pid}")
+    if product["price_stars"] > 0:
+        kb.button(text=f"⭐ С баланса Stars ({product['price_stars']} ⭐)", callback_data=f"buy:bal_stars:{pid}")
+    if product["price_ton"] > 0:
+        kb.button(text=f"💎 С баланса TON ({product['price_ton']} TON)", callback_data=f"buy:bal_ton:{pid}")
     if has_mono:
         kb.button(
             text=f"💳 Карта / Apple Pay / Google Pay ({product['price_uah']:.0f} грн)",
@@ -54,12 +58,12 @@ def product_buy_kb(product: dict, has_mono: bool, has_ton: bool) -> InlineKeyboa
         )
     if product["price_stars"] > 0:
         kb.button(
-            text=f"⭐️ Telegram Stars ({product['price_stars']} ⭐)",
+            text=f"⭐️ Оплатить Telegram Stars ({product['price_stars']} ⭐)",
             callback_data=f"buy:stars:{pid}",
         )
     if has_ton and product["price_ton"] > 0:
         kb.button(
-            text=f"💎 Крипта TON ({product['price_ton']} TON)",
+            text=f"💎 Оплатить TON ({product['price_ton']} TON)",
             callback_data=f"buy:ton:{pid}",
         )
     kb.button(text="⬅️ Назад", callback_data=f"cat:{product['category_id']}")
@@ -69,11 +73,39 @@ def product_buy_kb(product: dict, has_mono: bool, has_ton: bool) -> InlineKeyboa
 
 def profile_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="🧾 Мои заказы", callback_data="my_orders")
-    kb.button(text="💳 Пополнить баланс", callback_data="topup_balance")
+    kb.button(text="💸 Пополнить баланс", callback_data="topup_balance")
     kb.button(text="🎁 Промокод", callback_data="redeem_promo")
-    kb.button(text="⬅️ В меню", callback_data="menu")
-    kb.adjust(1, 2, 1)
+    kb.button(text="🛒 История покупок", callback_data="my_orders")
+    kb.button(text="🌐 Язык / Language", callback_data="change_lang")
+    kb.button(text="⬅️ Назад", callback_data="menu")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def topup_methods_kb(has_mono: bool = True, has_ton: bool = True) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="⭐️ Telegram Stars", callback_data="topup:stars")
+    if has_ton:
+        kb.button(text="💎 TON", callback_data="topup:ton")
+    if has_mono:
+        kb.button(text="₴ UAH (Карта / Apple / Google Pay)", callback_data="topup:mono")
+    kb.button(text="⬅️ Назад", callback_data="profile")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def language_kb(current: str = "ru") -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    items = [
+        ("ru", "🇷🇺 Русский"),
+        ("uk", "🇺🇦 Українська"),
+        ("en", "🇬🇧 English"),
+    ]
+    for code, label in items:
+        mark = " ✅" if current == code else ""
+        kb.button(text=f"{label}{mark}", callback_data=f"set_lang:{code}")
+    kb.button(text="⬅️ Назад", callback_data="profile")
+    kb.adjust(1)
     return kb.as_markup()
 
 

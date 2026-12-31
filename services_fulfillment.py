@@ -30,7 +30,11 @@ async def _build_user_block(db: Database, user_id: int) -> str:
         full_name = _esc(user.get("full_name") or "Без имени")
         username_raw = (user.get("username") or "").strip().lstrip("@")
         username_str = f"@{_esc(username_raw)}" if username_raw else "нет"
-        balance_str = f"{float(user.get('balance_uah') or 0):.2f} грн"
+        balance_str = (
+            f"{float(user.get('balance_uah') or 0):.2f} UAH / "
+            f"{int(user.get('balance_stars') or 0)} ⭐ / "
+            f"{float(user.get('balance_ton') or 0):.4f} TON"
+        )
     else:
         full_name = "Неизвестен"
         username_str = "нет"
@@ -122,14 +126,23 @@ async def fulfill_order(bot: Bot, db: Database, config: Config, order_id: int) -
 
     user_id = order["user_id"]
 
-    # Пополнение баланса (в гривнах)
+    # Пополнение баланса (UAH / Telegram Stars / TON)
     if order["order_type"] == "topup":
-        await db.add_balance(user_id, float(order["amount"]))
+        cur = str(order.get("currency") or "UAH")
+        if cur == "XTR":
+            await db.add_balance_stars(user_id, int(order["amount"]))
+            added_str = f"+{int(order['amount'])} ⭐"
+        elif cur == "TON":
+            await db.add_balance_ton(user_id, float(order["amount"]))
+            added_str = f"+{float(order['amount']):.4f} TON"
+        else:
+            await db.add_balance(user_id, float(order["amount"]))
+            added_str = f"+{float(order['amount']):.2f} UAH"
         await db.mark_order_paid(order_id, delivered_code="TOPUP")
         order = await db.get_order_by_id(order_id) or order
         await bot.send_message(
             user_id,
-            f"✅ Оплата получена! Баланс пополнен на <b>+{order['amount']:.2f} грн</b>.\n"
+            f"✅ Оплата получена! Баланс пополнен на <b>{added_str}</b>.\n"
             f"Заказ: <code>{order['order_code']}</code>",
             parse_mode="HTML",
         )

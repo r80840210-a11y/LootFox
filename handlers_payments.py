@@ -12,7 +12,7 @@ from aiogram.types import (
 
 from config import Config
 from database import Database
-from keyboards import back_to_menu_kb
+from keyboards import back_to_menu_kb, topup_methods_kb
 from services_fulfillment import fulfill_order
 from services_monobank import MonobankClient
 from media_utils import send_banner, edit_banner
@@ -27,25 +27,148 @@ def make_order_code() -> str:
 
 @router.callback_query(F.data == "topup_balance")
 async def cb_topup_balance(call: CallbackQuery, state: FSMContext, db: Database, config: Config):
+    await state.clear()
     if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
         await call.answer(
             "🛠 В боте идут тех. работы — добавляем обновление. Пополнение временно недоступно.",
             show_alert=True,
         )
         return
+    await edit_banner(
+        call,
+        "💰 <b>Пополнение баланса</b>\n\nВыберите способ оплаты:",
+        reply_markup=topup_methods_kb(has_mono=bool(config.mono_token), has_ton=bool(config.ton_wallet)),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data == "topup:mono")
+async def cb_topup_mono(call: CallbackQuery, state: FSMContext, db: Database, config: Config):
+    if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
+        await call.answer("🛠 В боте идут тех. работы.", show_alert=True)
+        return
     if not config.mono_token:
-        await call.answer(
-            "Пополнение картой пока не настроено (нет MONO_TOKEN). Используй промокод или прямую оплату.",
-            show_alert=True,
-        )
+        await call.answer("Пополнение в UAH (Monobank) пока не настроено.", show_alert=True)
         return
     await state.set_state(UserStates.waiting_topup_amount)
-    await edit_banner(call, 
-        "💳 Введи сумму пополнения в гривнах (минимум 10 грн, например: <code>200</code>):",
+    await edit_banner(
+        call,
+        "₴ <b>Пополнение баланса (UAH)</b>\n\n"
+        "Введи сумму пополнения в гривнах (минимум 10 грн, например: <code>200</code>):",
         reply_markup=back_to_menu_kb(),
         parse_mode="HTML",
     )
     await call.answer()
+
+
+@router.callback_query(F.data == "topup:stars")
+async def cb_topup_stars(call: CallbackQuery, state: FSMContext, db: Database):
+    if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
+        await call.answer("🛠 В боте идут тех. работы.", show_alert=True)
+        return
+    await state.set_state(UserStates.waiting_topup_stars)
+    await edit_banner(
+        call,
+        "⭐️ <b>Пополнение баланса (Telegram Stars)</b>\n\n"
+        "Введи количество звёзд (целое число, минимум 1, например: <code>100</code>):",
+        reply_markup=back_to_menu_kb(),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(UserStates.waiting_topup_stars)
+async def msg_topup_stars(message: Message, state: FSMContext, bot: Bot, db: Database):
+    if await db.is_maintenance() and not await db.is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer("🛠 В боте идут тех. работы.", reply_markup=back_to_menu_kb())
+        return
+    raw = (message.text or "").strip()
+    if not raw.isdigit() or int(raw) < 1:
+        await message.answer("Введи целое число звёзд >= 1, например: <code>100</code>.", parse_mode="HTML")
+        return
+    stars_amount = int(raw)
+    await state.clear()
+    order_code = make_order_code()
+    order_id = await db.create_order(
+        order_code=order_code,
+        user_id=message.from_user.id,
+        order_type="topup",
+        product_id=None,
+        product_name=f"Пополнение баланса на {stars_amount} ⭐",
+        payment_method="stars",
+        amount=float(stars_amount),
+        currency="XTR",
+    )
+    await bot.send_invoice(
+        chat_id=message.from_user.id,
+        title=f"Пополнение баланса ({stars_amount} ⭐)",
+        description=f"Заказ {order_code} — пополнение баланса Telegram Stars",
+        payload=f"order:{order_id}",
+        currency="XTR",
+        prices=[LabeledPrice(label=f"{stars_amount} ⭐", amount=stars_amount)],
+    )
+
+
+@router.callback_query(F.data == "topup:ton")
+async def cb_topup_ton(call: CallbackQuery, state: FSMContext, db: Database, config: Config):
+    if await db.is_maintenance() and not await db.is_admin(call.from_user.id):
+        await call.answer("🛠 В боте идут тех. работы.", show_alert=True)
+        return
+    if not config.ton_wallet:
+        await call.answer("Пополнение в TON пока не настроено.", show_alert=True)
+        return
+    await state.set_state(UserStates.waiting_topup_ton)
+    await edit_banner(
+        call,
+        "💎 <b>Пополнение баланса (TON)</b>\n\n"
+        "Введи сумму в TON (минимум 0.1 TON, например: <code>1.5</code>):",
+        reply_markup=back_to_menu_kb(),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(UserStates.waiting_topup_ton)
+async def msg_topup_ton(message: Message, state: FSMContext, db: Database, config: Config):
+    if await db.is_maintenance() and not await db.is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer("🛠 В боте идут тех. работы.", reply_markup=back_to_menu_kb())
+        return
+    raw = (message.text or "").replace(",", ".").strip()
+    try:
+        amount = round(float(raw), 4)
+    except ValueError:
+        await message.answer("Введи число, например: <code>1.5</code>.", parse_mode="HTML")
+        return
+    if amount < 0.1:
+        await message.answer("Минимальная сумма пополнения — 0.1 TON.")
+        return
+    await state.clear()
+    order_code = make_order_code()
+    await db.create_order(
+        order_code=order_code,
+        user_id=message.from_user.id,
+        order_type="topup",
+        product_id=None,
+        product_name=f"Пополнение баланса на {amount} TON",
+        payment_method="ton",
+        amount=amount,
+        currency="TON",
+        memo=order_code,
+    )
+    await send_banner(
+        message,
+        f"💎 <b>Пополнение баланса в TON</b>\n\n"
+        f"🧾 Счёт: <code>{order_code}</code>\n"
+        f"💰 Сумма: <code>{amount}</code> TON\n"
+        f"👛 Кошелёк:\n<code>{config.ton_wallet}</code>\n"
+        f"📝 Обязательный комментарий (memo):\n<code>{order_code}</code>\n\n"
+        "⚠️ <b>Обязательно укажи комментарий</b> — как только перевод придёт, баланс пополнится автоматически (15–40 сек).",
+        reply_markup=back_to_menu_kb(),
+        parse_mode="HTML",
+    )
 
 
 @router.message(UserStates.waiting_topup_amount)
@@ -126,6 +249,54 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
         return
 
     order_code = make_order_code()
+
+    # 1b) Оплата с баланса Stars
+    if method == "bal_stars":
+        stars_price = int(product["price_stars"])
+        if stars_price <= 0:
+            await call.answer("Оплата звёздами для этого товара недоступна.", show_alert=True)
+            return
+        ok = await db.deduct_balance_stars(call.from_user.id, stars_price)
+        if not ok:
+            await call.answer("Недостаточно Stars на балансе! Пополни баланс или выбери другой способ.", show_alert=True)
+            return
+        order_id = await db.create_order(
+            order_code=order_code,
+            user_id=call.from_user.id,
+            order_type="product",
+            product_id=product_id,
+            product_name=product["name"],
+            payment_method="balance",
+            amount=float(stars_price),
+            currency="XTR",
+        )
+        await call.answer("Оплата с баланса Stars принята!")
+        await fulfill_order(bot, db, config, order_id)
+        return
+
+    # 1c) Оплата с баланса TON
+    if method == "bal_ton":
+        ton_price = float(product["price_ton"])
+        if ton_price <= 0:
+            await call.answer("Оплата TON для этого товара недоступна.", show_alert=True)
+            return
+        ok = await db.deduct_balance_ton(call.from_user.id, ton_price)
+        if not ok:
+            await call.answer("Недостаточно TON на балансе! Пополни баланс или выбери другой способ.", show_alert=True)
+            return
+        order_id = await db.create_order(
+            order_code=order_code,
+            user_id=call.from_user.id,
+            order_type="product",
+            product_id=product_id,
+            product_name=product["name"],
+            payment_method="balance",
+            amount=ton_price,
+            currency="TON",
+        )
+        await call.answer("Оплата с баланса TON принята!")
+        await fulfill_order(bot, db, config, order_id)
+        return
 
     # 1) Оплата с баланса (UAH)
     if method == "balance":
