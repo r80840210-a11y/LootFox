@@ -248,6 +248,16 @@ async def cb_buy_product(call: CallbackQuery, bot: Bot, db: Database, config: Co
         await call.answer("Товар временно закончился", show_alert=True)
         return
 
+    disc = await db.get_discount()
+    pct = disc["percent"] if disc["enabled"] else 0
+    if pct > 0:
+        product = dict(product)
+        product["price_uah"] = round(float(product["price_uah"]) * (100 - pct) / 100.0, 2)
+        if product["price_stars"] > 0:
+            product["price_stars"] = max(1, round(int(product["price_stars"]) * (100 - pct) / 100.0))
+        if product["price_ton"] > 0:
+            product["price_ton"] = round(float(product["price_ton"]) * (100 - pct) / 100.0, 4)
+
     order_code = make_order_code()
 
     # 1b) Оплата с баланса Stars

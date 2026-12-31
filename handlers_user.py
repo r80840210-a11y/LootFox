@@ -1,4 +1,5 @@
-from aiogram import Router, F
+import html
+from aiogram import Router, F, Bot
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
@@ -15,6 +16,7 @@ from keyboards import (
     language_kb,
 )
 from media_utils import send_banner, edit_banner
+from services_fulfillment import notify_admins_promo
 from states import UserStates
 
 router = Router()
@@ -31,6 +33,44 @@ MAINTENANCE_BANNER = (
 )
 
 
+def _discount_price(val: float, percent: int) -> float:
+    if percent <= 0:
+        return val
+    return val * (100 - percent) / 100.0
+
+
+async def _build_start_text(db: Database, user_id: int, first_name: str, is_admin: bool) -> str:
+    user = await db.get_user(user_id)
+    bal_uah = float(user.get("balance_uah") or 0) if user else 0.0
+    bal_stars = int(user.get("balance_stars") or 0) if user else 0
+    bal_ton = float(user.get("balance_ton") or 0) if user else 0.0
+
+    maintenance = await db.is_maintenance()
+    if maintenance:
+        status_line = "🛠 <b>В боте идут технические работы</b>"
+        if is_admin:
+            status_line += " <i>(админам доступ открыт)</i>"
+    else:
+        status_line = "✅ <b>Бот работает в штатном режиме</b>"
+
+    safe_name = html.escape(first_name or "друг")
+    lines = [
+        f"Привет, <b>{safe_name}</b>!",
+        "",
+        f"💳 Ваш баланс: <b>{bal_uah:.2f} UAH / {bal_stars} ⭐ / {bal_ton:.4f} TON</b>",
+        "",
+        status_line,
+    ]
+
+    disc = await db.get_discount()
+    if disc["enabled"]:
+        title = html.escape(disc["title"]) if disc["title"] else f"Скидки -{disc['percent']}% на все товары!"
+        lines.append("")
+        lines.append(f"🏷 <b>{title}</b> <i>(-{disc['percent']}%)</i>")
+
+    return "\n".join(lines)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, db: Database, config: Config):
     await state.clear()
@@ -40,16 +80,7 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config: C
         message.from_user.full_name,
     )
     is_admin = await db.is_admin(message.from_user.id)
-    maintenance = await db.is_maintenance()
-    welcome_text = (
-        "👋 <b>Добро пожаловать в магазин цифровых товаров!</b>\n\n"
-        "Оплата картой / Apple Pay / Google Pay, Telegram Stars или TON. "
-        "Выдача сразу после оплаты."
-    )
-    if maintenance and not is_admin:
-        welcome_text += MAINTENANCE_BANNER
-    elif maintenance and is_admin:
-        welcome_text += "\n\n🔴 <i>Напоминание: сейчас включены тех. работы (админам доступ открыт).</i>"
+    welcome_text = await _build_start_text(db, message.from_user.id, message.from_user.first_name, is_admin)
     await send_banner(
         message,
         welcome_text,
@@ -62,15 +93,26 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, config: C
 async def cb_menu(call: CallbackQuery, state: FSMContext, db: Database, config: Config):
     await state.clear()
     is_admin = await db.is_admin(call.from_user.id)
-    maintenance = await db.is_maintenance()
-    menu_text = "🏠 <b>Главное меню</b>\nВыбери раздел:"
-    if maintenance and not is_admin:
-        menu_text += MAINTENANCE_BANNER
-    elif maintenance and is_admin:
-        menu_text += "\n\n🔴 <i>Режим тех. работ включён (админам доступ открыт).</i>"
-    await edit_banner(call, 
+    menu_text = await _build_start_text(db, call.from_user.id, call.from_user.first_name, is_admin)
+    await edit_banner(
+        call,
         menu_text,
         reply_markup=main_menu_kb(is_admin, config.support_url),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data == "rules")
+async def cb_rules(call: CallbackQuery):
+    await edit_banner(
+        call,
+        "📖 <b>Правила магазина</b>\n\n"
+        "• Цифровые товары и ключи выдаются автоматически сразу после подтверждения оплаты.\n"
+        "• Перед оплатой внимательно проверяй описание и регион товара.\n"
+        "• При оплате в TON обязательно указывай комментарий (memo).\n"
+        "• Если возникла проблема — пиши в раздел «Поддержка», указав номер заказа.",
+        reply_markup=back_to_menu_kb(),
         parse_mode="HTML",
     )
     await call.answer()
@@ -150,21 +192,46 @@ async def cb_product(call: CallbackQuery, db: Database, config: Config):
         if not (product.get("supplier_sku") and config.supplier_mode == "api")
         else "под заказ (API)"
     )
+    disc = await db.get_discount()
+    pct = disc["percent"] if disc["enabled"] else 0
+    eff_product = dict(product)
+    eff_uah = round(_discount_price(float(product["price_uah"]), pct), 2)
+    eff_stars = max(1, round(_discount_price(int(product["price_stars"]), pct))) if product["price_stars"] > 0 else 0
+    eff_ton = round(_discount_price(float(product["price_ton"]), pct), 4) if product["price_ton"] > 0 else 0.0
+    eff_product["price_uah"] = eff_uah
+    eff_product["price_stars"] = eff_stars
+    eff_product["price_ton"] = eff_ton
+
+    if pct > 0:
+        price_line = f"💵 Цена: <s>{product['price_uah']:.2f}</s> → <b>{eff_uah:.2f} грн</b> (-{pct}%)\n"
+        promo_note = f"🏷 <b>{html.escape(disc['title'])}</b>\n\n" if disc["title"] else ""
+    else:
+        price_line = f"💵 Цена: <b>{product['price_uah']:.2f} грн</b>\n"
+        promo_note = ""
+
     text = (
         f"📦 <b>{product['name']}</b>\n\n"
+        f"{promo_note}"
         f"{product['description'] or 'Без описания'}\n\n"
-        f"💵 Цена: <b>{product['price_uah']:.2f} грн</b>\n"
+        f"{price_line}"
     )
-    if product["price_stars"] > 0:
-        text += f"⭐️ В звёздах: <b>{product['price_stars']} ⭐</b>\n"
-    if config.ton_wallet and product["price_ton"] > 0:
-        text += f"💎 В TON: <b>{product['price_ton']} TON</b>\n"
+    if eff_stars > 0:
+        if pct > 0:
+            text += f"⭐️ В звёздах: <s>{product['price_stars']}</s> → <b>{eff_stars} ⭐</b>\n"
+        else:
+            text += f"⭐️ В звёздах: <b>{eff_stars} ⭐</b>\n"
+    if config.ton_wallet and eff_ton > 0:
+        if pct > 0:
+            text += f"💎 В TON: <s>{product['price_ton']}</s> → <b>{eff_ton} TON</b>\n"
+        else:
+            text += f"💎 В TON: <b>{eff_ton} TON</b>\n"
     text += f"📊 В наличии: <b>{stock_text}</b>\n\nВыбери способ оплаты:"
 
-    await edit_banner(call, 
+    await edit_banner(
+        call,
         text,
         reply_markup=product_buy_kb(
-            product,
+            eff_product,
             has_mono=bool(config.mono_token),
             has_ton=bool(config.ton_wallet),
         ),
@@ -256,9 +323,12 @@ async def cb_redeem_promo(call: CallbackQuery, state: FSMContext):
 
 
 @router.message(UserStates.waiting_promo)
-async def msg_redeem_promo(message: Message, state: FSMContext, db: Database):
-    ok, msg_text, _ = await db.redeem_promocode(message.text or "", message.from_user.id)
+async def msg_redeem_promo(message: Message, state: FSMContext, bot: Bot, db: Database, config: Config):
+    raw_code = (message.text or "").strip().upper()
+    ok, msg_text, amount = await db.redeem_promocode(raw_code, message.from_user.id)
     await state.clear()
+    if ok:
+        await notify_admins_promo(bot, db, config, message.from_user, raw_code, amount)
     await send_banner(
         message,
         ("✅ " if ok else "❌ ") + msg_text,

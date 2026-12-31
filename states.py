@@ -24,3 +24,5 @@ class AdminStates(StatesGroup):
     waiting_promo_amount = State()
     waiting_promo_uses = State()
     waiting_broadcast_text = State()
+    waiting_discount_percent = State()
+    waiting_discount_title = State()

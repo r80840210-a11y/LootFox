@@ -251,3 +251,56 @@ async def notify_admins(bot: Bot, db: Database, config: Optional[Config], text: 
             await bot.send_message(uid, text, parse_mode="HTML")
         except Exception:
             pass
+
+
+async def notify_admins_promo(
+    bot: Bot,
+    db: Database,
+    config: Optional[Config],
+    tg_user,
+    promo_code: str,
+    amount_uah: float,
+) -> None:
+    """Подробное уведомление админам об активации промокода пользователем."""
+    from database import utc_now
+
+    user_id = tg_user.id
+    user = await db.get_user(user_id)
+    orders = await db.get_user_orders(user_id, limit=500)
+    paid_count = sum(1 for o in orders if o["status"] in ("paid", "delivered"))
+
+    full_name = _esc(getattr(tg_user, "full_name", None) or (user.get("full_name") if user else "Без имени"))
+    username_raw = (getattr(tg_user, "username", None) or (user.get("username") if user else "") or "").strip().lstrip("@")
+    username_str = f"@{_esc(username_raw)}" if username_raw else "нет"
+    lang_code = _esc(getattr(tg_user, "language_code", None) or "не указан")
+    is_prem = "Да" if getattr(tg_user, "is_premium", False) else "Нет"
+
+    if user:
+        bal_str = (
+            f"{float(user.get('balance_uah') or 0):.2f} UAH / "
+            f"{int(user.get('balance_stars') or 0)} ⭐ / "
+            f"{float(user.get('balance_ton') or 0):.4f} TON"
+        )
+    else:
+        bal_str = "—"
+
+    promos = await db.list_promocodes()
+    promo = next((p for p in promos if p["code"].upper() == promo_code.upper()), None)
+    uses_str = f"{promo['used_count']}/{promo['max_uses']}" if promo else "—"
+
+    profile_link = f'<a href="tg://user?id={user_id}">{full_name}</a>'
+    text = (
+        f"🎁 <b>АКТИВАЦИЯ ПРОМОКОДА</b>\n"
+        f"• Промокод: <code>{_esc(promo_code.upper())}</code>\n"
+        f"• Начислено: <b>+{float(amount_uah):.2f} UAH</b>\n"
+        f"• Использований: <b>{uses_str}</b>\n"
+        f"• Время (UTC): <code>{utc_now()}</code>\n\n"
+        f"👤 <b>Пользователь:</b> {profile_link}\n"
+        f"• Username: {username_str}\n"
+        f"• Telegram ID: <code>{user_id}</code>\n"
+        f"• Язык Telegram: <code>{lang_code}</code>\n"
+        f"• Telegram Premium: <b>{is_prem}</b>\n"
+        f"• Баланс после активации: <b>{bal_str}</b>\n"
+        f"• Оплаченных заказов (всего): <b>{paid_count}</b>"
+    )
+    await notify_admins(bot, db, config, text)

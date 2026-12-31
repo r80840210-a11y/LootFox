@@ -13,6 +13,7 @@ from keyboards import (
     admin_pick_category_kb,
     admin_delete_categories_kb,
     admin_confirm_delete_kb,
+    admin_discounts_kb,
 )
 from media_utils import edit_banner
 from states import AdminStates
@@ -598,6 +599,108 @@ async def msg_add_codes(message: Message, state: FSMContext, db: Database):
     await message.answer(
         f"✅ Загружено кодов: <b>{added}</b>. Всего в наличии: <b>{p['stock']}</b>.",
         reply_markup=admin_product_detail_kb(pid, p["is_active"]),
+        parse_mode="HTML",
+    )
+
+
+# ---------- СКИДКИ И АКЦИИ ----------
+def _discount_admin_text(disc: dict) -> str:
+    status = f"🟢 <b>ВКЛ (-{disc['percent']}%)</b>" if disc["enabled"] else "🔴 <b>ВЫКЛ</b>"
+    title = disc["title"] or "не задано"
+    return (
+        "🏷 <b>Скидки и акции</b>\n\n"
+        f"Статус: {status}\n"
+        f"Размер скидки: <b>{disc['percent']}%</b>\n"
+        f"Описание (в честь чего):\n<i>{title}</i>\n\n"
+        "Когда скидка включена, она показывается на экране /start и автоматически снижает цены на товары."
+    )
+
+
+@router.callback_query(F.data == "admin:discounts")
+async def cb_admin_discounts(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.clear()
+    disc = await db.get_discount()
+    await edit_banner(
+        call,
+        _discount_admin_text(disc),
+        reply_markup=admin_discounts_kb(disc["enabled"]),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:toggle_discount:"))
+async def cb_toggle_discount(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    flag = call.data.split(":")[2] == "1"
+    disc = await db.get_discount()
+    if flag and disc["percent"] <= 0:
+        await call.answer("Сначала задай процент скидки и описание!", show_alert=True)
+        return
+    await db.set_discount_enabled(flag)
+    disc = await db.get_discount()
+    await call.answer("✅ Скидка включена!" if disc["enabled"] else "⛔️ Скидка выключена", show_alert=True)
+    await edit_banner(
+        call,
+        _discount_admin_text(disc),
+        reply_markup=admin_discounts_kb(disc["enabled"]),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "admin:set_discount")
+async def cb_set_discount(call: CallbackQuery, state: FSMContext, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_discount_percent)
+    await edit_banner(
+        call,
+        "🏷 <b>Настройка скидки</b>\n\n"
+        "Введи размер скидки в процентах (целое число от <code>1</code> до <code>90</code>, например: <code>10</code>):",
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_discount_percent)
+async def msg_discount_percent(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    raw = (message.text or "").replace("%", "").strip()
+    if not raw.isdigit() or not (1 <= int(raw) <= 90):
+        await message.answer("Введи целое число от 1 до 90, например: <code>10</code>.", parse_mode="HTML")
+        return
+    await state.update_data(discount_percent=int(raw))
+    await state.set_state(AdminStates.waiting_discount_title)
+    await message.answer(
+        "Теперь введи <b>описание акции</b> (в честь чего скидки), которое увидят пользователи на /start:\n"
+        "Например: <code>🎄 Новогодние скидки на все товары!</code>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(AdminStates.waiting_discount_title)
+async def msg_discount_title(message: Message, state: FSMContext, db: Database):
+    if not await ensure_admin(message.from_user.id, db):
+        return
+    title = (message.text or "").strip()
+    if not title:
+        await message.answer("Описание не может быть пустым. Напиши текст акции:")
+        return
+    data = await state.get_data()
+    pct = int(data["discount_percent"])
+    await db.set_discount(pct, title, enabled=True)
+    await state.clear()
+    disc = await db.get_discount()
+    await message.answer(
+        "✅ <b>Акция сохранена и включена!</b>\n\n" + _discount_admin_text(disc),
+        reply_markup=admin_discounts_kb(disc["enabled"]),
         parse_mode="HTML",
     )
 

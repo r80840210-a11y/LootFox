@@ -4,14 +4,16 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 def main_menu_kb(is_admin: bool, support_url: str) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="🛍 Каталог", callback_data="catalog")
-    kb.button(text="👤 Профиль и баланс", callback_data="profile")
-    kb.button(text="🎁 Активировать промокод", callback_data="redeem_promo")
-    kb.button(text="💳 Пополнить баланс", callback_data="topup_balance")
+    kb.button(text="🛒 Купить", callback_data="catalog")
+    kb.button(text="👤 Кабинет", callback_data="profile")
+    kb.button(text="💰 Пополнить", callback_data="topup_balance")
+    kb.button(text="📖 Правила", callback_data="rules")
     kb.button(text="🆘 Поддержка", url=support_url)
     if is_admin:
         kb.button(text="⚙️ Админ-панель", callback_data="admin:home")
-    kb.adjust(1, 2, 1, 1, 1)
+        kb.adjust(1, 2, 2, 1)
+    else:
+        kb.adjust(1, 2, 2)
     return kb.as_markup()
 
 
@@ -118,11 +120,12 @@ def admin_home_kb(maintenance: bool = False) -> InlineKeyboardMarkup:
     kb.button(text="🗑 Удалить категорию", callback_data="admin:del_cats")
     kb.button(text="🎁 Промокоды", callback_data="admin:promos")
     kb.button(text="👑 Админы", callback_data="admin:admins")
+    kb.button(text="🏷 Скидки и акции", callback_data="admin:discounts")
     kb.button(text="📢 Рассылка", callback_data="admin:broadcast")
     maint_text = "🔴 Тех. работы: ВКЛ" if maintenance else "🟢 Тех. работы: ВЫКЛ"
     kb.button(text=maint_text, callback_data="admin:toggle_maintenance")
     kb.button(text="⬅️ В меню пользователя", callback_data="menu")
-    kb.adjust(2, 2, 2, 2, 1, 1)
+    kb.adjust(2, 2, 2, 2, 2, 1)
     return kb.as_markup()
 
 
@@ -199,4 +202,16 @@ def admin_confirm_delete_kb(confirm_cb: str, cancel_cb: str) -> InlineKeyboardMa
     kb.button(text="✅ Да, удалить", callback_data=confirm_cb)
     kb.button(text="❌ Отмена", callback_data=cancel_cb)
     kb.adjust(2)
+    return kb.as_markup()
+
+
+def admin_discounts_kb(enabled: bool) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✏️ Задать скидку (% и описание)", callback_data="admin:set_discount")
+    if enabled:
+        kb.button(text="⛔️ Выключить скидку", callback_data="admin:toggle_discount:0")
+    else:
+        kb.button(text="✅ Включить скидку", callback_data="admin:toggle_discount:1")
+    kb.button(text="⬅️ Назад", callback_data="admin:home")
+    kb.adjust(1)
     return kb.as_markup()

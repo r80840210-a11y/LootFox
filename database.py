@@ -772,6 +772,25 @@ class Database:
     async def set_maintenance(self, enabled: bool) -> None:
         await self.set_setting("maintenance_mode", "1" if enabled else "0")
 
+    async def get_discount(self) -> dict:
+        enabled = (await self.get_setting("discount_enabled", "0")) == "1"
+        raw_pct = await self.get_setting("discount_percent", "0")
+        try:
+            pct = max(0, min(90, int(raw_pct)))
+        except ValueError:
+            pct = 0
+        title = await self.get_setting("discount_title", "")
+        return {"enabled": enabled and pct > 0, "raw_enabled": enabled, "percent": pct, "title": title}
+
+    async def set_discount(self, percent: int, title: str, enabled: bool = True) -> None:
+        pct = max(0, min(90, int(percent)))
+        await self.set_setting("discount_percent", str(pct))
+        await self.set_setting("discount_title", (title or "").strip())
+        await self.set_setting("discount_enabled", "1" if (enabled and pct > 0) else "0")
+
+    async def set_discount_enabled(self, enabled: bool) -> None:
+        await self.set_setting("discount_enabled", "1" if enabled else "0")
+
     # ---------- Stats ----------
     async def get_stats(self) -> dict:
         today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
