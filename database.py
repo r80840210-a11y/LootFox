@@ -460,6 +460,9 @@ class Database:
     async def toggle_product(self, product_id: int, is_active: int) -> None:
         await self._execute("UPDATE products SET is_active = ? WHERE id = ?", (is_active, product_id))
 
+    async def delete_product(self, product_id: int) -> None:
+        await self._execute("DELETE FROM products WHERE id = ?", (product_id,))
+
     async def add_codes(self, product_id: int, codes: list[str]) -> int:
         clean = [c.strip() for c in codes if c.strip()]
         if not clean:

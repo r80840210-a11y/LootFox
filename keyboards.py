@@ -83,13 +83,14 @@ def admin_home_kb(maintenance: bool = False) -> InlineKeyboardMarkup:
     kb.button(text="🧾 История заказов", callback_data="admin:orders")
     kb.button(text="📦 Товары и коды", callback_data="admin:products")
     kb.button(text="📁 Добавить категорию", callback_data="admin:add_cat")
+    kb.button(text="🗑 Удалить категорию", callback_data="admin:del_cats")
     kb.button(text="🎁 Промокоды", callback_data="admin:promos")
     kb.button(text="👑 Админы", callback_data="admin:admins")
     kb.button(text="📢 Рассылка", callback_data="admin:broadcast")
     maint_text = "🔴 Тех. работы: ВКЛ" if maintenance else "🟢 Тех. работы: ВЫКЛ"
     kb.button(text=maint_text, callback_data="admin:toggle_maintenance")
     kb.button(text="⬅️ В меню пользователя", callback_data="menu")
-    kb.adjust(2, 2, 2, 1, 1, 1)
+    kb.adjust(2, 2, 2, 2, 1, 1)
     return kb.as_markup()
 
 
@@ -137,6 +138,7 @@ def admin_product_detail_kb(product_id: int, is_active: int) -> InlineKeyboardMa
         kb.button(text="⛔️ Скрыть товар", callback_data=f"admin:toggle_prod:{product_id}:0")
     else:
         kb.button(text="✅ Показать товар", callback_data=f"admin:toggle_prod:{product_id}:1")
+    kb.button(text="🗑 Удалить товар", callback_data=f"admin:del_prod:{product_id}")
     kb.button(text="⬅️ К товарам", callback_data="admin:products")
     kb.adjust(1)
     return kb.as_markup()
@@ -148,4 +150,21 @@ def admin_pick_category_kb(categories: list[dict]) -> InlineKeyboardMarkup:
         kb.button(text=c["name"], callback_data=f"admin:pick_cat:{c['id']}")
     kb.button(text="❌ Отмена", callback_data="admin:products")
     kb.adjust(1)
+    return kb.as_markup()
+
+
+def admin_delete_categories_kb(categories: list[dict]) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for c in categories:
+        kb.button(text=f"🗑 {c['name']}", callback_data=f"admin:del_cat_ask:{c['id']}")
+    kb.button(text="⬅️ Назад", callback_data="admin:home")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def admin_confirm_delete_kb(confirm_cb: str, cancel_cb: str) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ Да, удалить", callback_data=confirm_cb)
+    kb.button(text="❌ Отмена", callback_data=cancel_cb)
+    kb.adjust(2)
     return kb.as_markup()

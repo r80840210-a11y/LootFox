@@ -11,6 +11,8 @@ from keyboards import (
     admin_products_kb,
     admin_product_detail_kb,
     admin_pick_category_kb,
+    admin_delete_categories_kb,
+    admin_confirm_delete_kb,
 )
 from media_utils import edit_banner
 from states import AdminStates
@@ -307,6 +309,73 @@ async def msg_add_cat(message: Message, state: FSMContext, db: Database):
     await message.answer(f"✅ Категория <b>{name}</b> добавлена!", reply_markup=admin_home_kb(await db.is_maintenance()), parse_mode="HTML")
 
 
+@router.callback_query(F.data == "admin:del_cats")
+async def cb_del_cats_list(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    cats = await db.list_categories()
+    if not cats:
+        await call.answer("Категорий пока нет", show_alert=True)
+        return
+    await edit_banner(
+        call,
+        "🗑 <b>Удаление категории</b>\n\n"
+        "Выбери категорию (вместе с ней удалятся все её товары и коды):",
+        reply_markup=admin_delete_categories_kb(cats),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:del_cat_ask:"))
+async def cb_del_cat_ask(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    cat_id = int(call.data.split(":")[2])
+    cats = await db.list_categories()
+    cat = next((c for c in cats if c["id"] == cat_id), None)
+    if not cat:
+        await call.answer("Категория не найдена", show_alert=True)
+        return
+    await edit_banner(
+        call,
+        f"⚠️ <b>Подтверди удаление категории</b>\n\n"
+        f"Категория: <b>{cat['name']}</b>\n"
+        "Все товары и нераспроданные коды внутри неё тоже удалятся.",
+        reply_markup=admin_confirm_delete_kb(f"admin:del_cat_yes:{cat_id}", "admin:del_cats"),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:del_cat_yes:"))
+async def cb_del_cat_yes(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    cat_id = int(call.data.split(":")[2])
+    await db.delete_category(cat_id)
+    cats = await db.list_categories()
+    await call.answer("🗑 Категория удалена", show_alert=True)
+    if cats:
+        await edit_banner(
+            call,
+            "🗑 <b>Удаление категории</b>\nВыбери категорию или вернись назад:",
+            reply_markup=admin_delete_categories_kb(cats),
+            parse_mode="HTML",
+        )
+    else:
+        maintenance = await db.is_maintenance()
+        await edit_banner(
+            call,
+            _admin_home_text(maintenance),
+            reply_markup=admin_home_kb(maintenance),
+            parse_mode="HTML",
+        )
+
+
 @router.callback_query(F.data == "admin:products")
 async def cb_admin_products(call: CallbackQuery, db: Database):
     if not await ensure_admin(call.from_user.id, db):
@@ -459,6 +528,45 @@ async def cb_toggle_prod(call: CallbackQuery, db: Database):
     await call.answer("Статус обновлён")
     p = await db.get_product(int(pid_raw))
     await call.message.edit_reply_markup(reply_markup=admin_product_detail_kb(int(pid_raw), p["is_active"]))
+
+
+@router.callback_query(F.data.startswith("admin:del_prod:"))
+async def cb_del_prod_ask(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    pid = int(call.data.split(":")[2])
+    p = await db.get_product(pid)
+    if not p:
+        await call.answer("Товар не найден", show_alert=True)
+        return
+    await edit_banner(
+        call,
+        f"⚠️ <b>Подтверди удаление товара</b>\n\n"
+        f"Товар: <b>{p['name']}</b>\n"
+        f"Непроданных кодов внутри: <b>{p['stock']} шт.</b>\n\n"
+        "Товар и все его коды будут удалены безвозвратно.",
+        reply_markup=admin_confirm_delete_kb(f"admin:del_prod_yes:{pid}", f"admin:prod:{pid}"),
+        parse_mode="HTML",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:del_prod_yes:"))
+async def cb_del_prod_yes(call: CallbackQuery, db: Database):
+    if not await ensure_admin(call.from_user.id, db):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    pid = int(call.data.split(":")[2])
+    await db.delete_product(pid)
+    products = await db.list_all_products()
+    await call.answer("🗑 Товар удалён", show_alert=True)
+    await edit_banner(
+        call,
+        "📦 <b>Управление товарами и кодами:</b>",
+        reply_markup=admin_products_kb(products),
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(F.data.startswith("admin:add_codes:"))
