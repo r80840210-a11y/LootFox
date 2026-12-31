@@ -49,7 +49,10 @@ async def create_webhook_app(bot: Bot, db: Database, config) -> web.Application:
         return web.Response(status=200, text="alive")
 
     app.router.add_post("/webhook/monobank", monobank_webhook)
+    app.router.add_get("/", healthcheck)
+    app.router.add_route("HEAD", "/", healthcheck)
     app.router.add_get("/health", healthcheck)
+    app.router.add_route("HEAD", "/health", healthcheck)
     return app
 
 
@@ -81,7 +84,9 @@ async def main() -> None:
     ton_task = asyncio.create_task(ton_watcher_loop(bot, db, config))
 
     try:
-        logger.info("Бот запущен!")
+        me = await bot.get_me()
+        await bot.delete_webhook(drop_pending_updates=False)
+        logger.info("Бот запущен: @%s (id=%s)", me.username, me.id)
         await dp.start_polling(bot)
     finally:
         ton_task.cancel()

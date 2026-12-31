@@ -54,6 +54,9 @@ async def send_banner(
                 if sent.photo:
                     _CACHED_BANNER_FILE_ID = sent.photo[-1].file_id
                 return sent
+        except Exception:
+            # На любой ошибке отправки фото всё равно отвечаем текстом, чтобы бот не молчал
+            pass
     return await message.answer(text, reply_markup=reply_markup, parse_mode=parse_mode)
 
 

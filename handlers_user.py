@@ -19,6 +19,9 @@ from media_utils import send_banner, edit_banner
 from services_fulfillment import notify_admins_promo
 from states import UserStates
 
+import logging
+
+logger = logging.getLogger(__name__)
 router = Router()
 
 MAINTENANCE_MESSAGE = (
@@ -73,6 +76,7 @@ async def _build_start_text(db: Database, user_id: int, first_name: str, is_admi
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, db: Database, config: Config):
+    logger.info("Получен /start от user_id=%s (@%s)", message.from_user.id, message.from_user.username)
     await state.clear()
     await db.upsert_user(
         message.from_user.id,
