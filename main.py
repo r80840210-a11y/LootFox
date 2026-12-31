@@ -49,10 +49,9 @@ async def create_webhook_app(bot: Bot, db: Database, config) -> web.Application:
         return web.Response(status=200, text="alive")
 
     app.router.add_post("/webhook/monobank", monobank_webhook)
+    # add_get() в aiohttp автоматически поддерживает и GET, и HEAD
     app.router.add_get("/", healthcheck)
-    app.router.add_route("HEAD", "/", healthcheck)
     app.router.add_get("/health", healthcheck)
-    app.router.add_route("HEAD", "/health", healthcheck)
     return app
 
 
